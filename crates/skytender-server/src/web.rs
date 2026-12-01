@@ -2162,3 +2162,8 @@ mod tests {
         assert!(When::at(Some(now)).to_string().starts_with("<time datetime="));
     }
 }
+
+/// Sample-data pages for the README screenshots (`docs/screenshots/render.sh`).
+#[cfg(test)]
+#[path = "web_screenshots.rs"]
+mod screenshots;

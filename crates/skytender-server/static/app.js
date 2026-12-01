@@ -89,8 +89,31 @@
     dlg.querySelector('button[value=cancel]').focus();
   });
 
+  // ---------------------------------------------------------------- Light/dark theme
+  // base.html sets <html data-theme> before the first paint. The sidebar switch saves an
+  // explicit choice; without one the theme follows the OS setting, also when it changes.
+  const THEME_KEY = 'skytender-theme';
+  const stored = () => { try { return localStorage.getItem(THEME_KEY); } catch { return null; } };
+  const showTheme = () => {
+    document.querySelectorAll('[data-theme-set]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.themeSet === document.documentElement.dataset.theme));
+    });
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-theme-set]');
+    if (!b) return;
+    document.documentElement.dataset.theme = b.dataset.themeSet;
+    try { localStorage.setItem(THEME_KEY, b.dataset.themeSet); } catch { /* private mode */ }
+    showTheme();
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+    if (stored()) return;
+    document.documentElement.dataset.theme = e.matches ? 'dark' : 'light';
+    showTheme();
+  });
+
   // ---------------------------------------------------------------- Wiring
-  const init = (root) => { applyToggles(root); adoptToasts(root); };
+  const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { init(document); cleanUrl(); });

@@ -7,12 +7,13 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Changed
-- **New web UI design:** The web UI has a sidebar for navigation and calmer tables with status dots, icons and consistent buttons. Dark mode still follows the system setting. The login and error pages are now centered cards.
+- **New web UI design:** The web UI has a sidebar for navigation and calmer tables with status dots, icons and consistent buttons. A switch at the bottom of the sidebar changes between the light and dark theme; the choice is kept in the browser, and without one the theme follows the system setting. The login and error pages are now centered cards.
 - **Dashboard key figures:** Four tiles at the top of the dashboard show the nodes online, healthy plans, data uploaded in the last 24 hours and the oldest last successful backup.
 - **Run history per node:** Each row in the dashboard's node table has a strip of the node's last 14 runs (green ok, amber warning, red failed, blue running). Hovering a cell shows the plan, result and time.
 - **Calmer, more consistent controls:** Buttons come in four kinds (primary, secondary, ghost, danger) with icons; Edit and Delete in tables are no longer plain links. States such as "ok", "failed" or "up to date" are shown as coloured dots, counts as bordered tags.
 - **Relative times:** Times read "12 s ago", "in 4 h" or "due now"; hovering shows the exact local time.
 - **Confirmation dialogs and toasts:** Deleting or forgetting something asks in a dialog that says what happens to the data, instead of the browser's confirm box. Messages after an action appear as toasts in the corner; successes fade out on their own, errors stay until closed.
+- **Screenshots in the README:** The README shows the dashboard, a node page, the target maintenance settings, the snapshot browser and the settings page. `docs/screenshots/render.sh` regenerates them from the templates with sample data.
 - **Helpful empty states:** Empty lists (nodes, sources, plans, runs, targets, snapshots, alerts) explain what belongs there and offer the next step.
 - **Clearer target maintenance settings:** Each maintenance task (clean up, structure check, data check) has a plain-language description and an example schedule, and the data-check share sits next to its schedule.
 
