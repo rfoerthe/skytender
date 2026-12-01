@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Source – Skytender{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> › Source</p>
+<h1>{% if original.is_empty() %}New source{% else %}Source {{ original }}{% endif %}</h1>
+{% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
+<form method="post" class="form" action="/nodes/{{ node_id }}/sources/{% if original.is_empty() %}new{% else %}{{ original }}{% endif %}">
+  <label>Name <input name="name" value="{{ name }}" required pattern="[^/ ]+" placeholder="home"></label>
+  <label>Paths (one per line, absolute)<textarea name="paths" rows="4" required placeholder="/Users/me">{{ paths }}</textarea></label>
+  <label>Excludes (restic patterns, one per line)<textarea name="excludes" rows="4" placeholder="**/node_modules">{{ excludes }}</textarea></label>
+  <label class="check"><input type="checkbox" name="default_excludes" {% if default_excludes %}checked{% endif %}> Default OS excludes (caches, trash, /proc …)</label>
+  <label class="check"><input type="checkbox" name="exclude_caches" {% if exclude_caches %}checked{% endif %}> Skip directories containing CACHEDIR.TAG</label>
+  <label class="check"><input type="checkbox" name="one_file_system" {% if one_file_system %}checked{% endif %}> Stay on one file system (no mounts)</label>
+  <div><button>Save</button> <a href="/nodes/{{ node_id }}">Cancel</a></div>
+</form>
+{% endblock %}

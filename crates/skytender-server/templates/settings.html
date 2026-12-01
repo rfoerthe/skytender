@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Settings – Skytender{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% include "flash.html" %}
+<section class="card">
+  <h2>Server role: {{ mode }}</h2>
+  {% if mode == "Standby" %}
+  <p>Replicating the database from <code>{{ replica_source }}</code> · last replication {{ last_replica }} · active server last reached {{ active_seen }}.</p>
+  {% endif %}
+  {% if !fenced_by.is_empty() %}<p class="flash warn">Agents know epoch {{ fenced_by }} – another server has taken over. Either shut this server down or set it up again as a standby (import a bundle from the active server).</p>{% endif %}
+  {% if passive %}
+  <form method="post" action="/settings/promote" onsubmit="return confirm('Make this server the active server? The epoch is incremented; the agents will reject an old server that is still running.')">
+    <button>Promote: make this server active</button>
+  </form>
+  <p class="muted">Only do this if the previous active server has failed or is being replaced.</p>
+  {% else %}
+  <p class="muted">This server manages the agents. To set up a spare server (standby), use a fleet bundle, see below.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Emergency kit</h2>
+  <p>Contains all repo passwords and rclone configurations – enough to restore any backup without Skytender. Encrypted with a passphrase; keep it offline (password manager, printout). Open it with <code>skytender kit open &lt;file&gt;</code>.</p>
+  {% if !secrets.is_empty() %}
+  <table class="compact"><thead><tr><th>Node</th><th>collected</th><th class="right">Repo passwords</th></tr></thead>
+  <tbody>{% for (n, t, c) in secrets %}<tr><td>{{ n }}</td><td>{{ t }}</td><td class="right">{{ c }}</td></tr>{% endfor %}</tbody></table>
+  {% endif %}
+  {% if !secrets_missing.is_empty() %}<div class="flash warn">No secrets yet from: {{ secrets_missing.join(", ") }}</div>{% endif %}
+  <form method="post" action="/settings/emergency-kit" class="grid">
+    <label>Passphrase (min. 12 characters) <input type="password" name="passphrase" minlength="12" required autocomplete="new-password"></label>
+    <label>repeat <input type="password" name="passphrase2" minlength="12" required autocomplete="new-password"></label>
+    <div><button>Download emergency kit</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Fleet bundle – move the server or set up a spare server</h2>
+  <p>A fleet bundle is a password-protected backup of <strong>this server</strong>. It lets another machine take over its role <strong>without re-pairing the agents</strong>. It contains the fleet CA (the key all agents trust), the vault key for the collected repo passwords and, optionally, the database.</p>
+  <p class="muted">Not to be confused with the emergency kit: the emergency kit restores <em>backups</em> without Skytender, the fleet bundle restores the <em>Skytender server</em>. Anyone with the bundle and its passphrase can control the agents – so keep it offline, just like the emergency kit.</p>
+
+  <h3>Using it on the other machine</h3>
+  <table class="kv">
+    <tr><th>Move</th><td>The new machine replaces this server.<br>
+      <code>skytender server import-bundle &lt;file&gt;</code><br>
+      <span class="muted">Then start the new server. The agents follow it automatically (epoch + 1); this server demotes itself and can be shut down.</span></td></tr>
+    <tr><th>Standby</th><td>A spare server continuously mirrors the database and takes over if this one fails.<br>
+      <code>skytender server import-bundle &lt;file&gt; --standby {{ host }}:8444</code><br>
+      <span class="muted">If this server fails: trigger "Promote" under Settings on the standby.</span></td></tr>
+  </table>
+  <p class="muted">The import needs an empty data directory. On Linux, run it as the server user: <code>sudo -u skytender skytender server import-bundle …</code></p>
+
+  <form method="post" action="/settings/bundle" class="form">
+    <fieldset>
+      <legend>Contents</legend>
+      <label class="check opt"><input type="radio" name="include_db" value="1" checked>
+        <span><strong>Full, with database</strong> (recommended) – nodes, targets, sources, plans, job history, alerts, email and rclone settings and the admin password are all kept.</span></label>
+      <label class="check opt"><input type="radio" name="include_db" value="0">
+        <span><strong>Keys only, without database</strong> – the new server starts empty with a new admin password and pulls targets, sources, plans and repo passwords back from the agents. Job history and alert history are lost; email and rclone settings have to be entered again.</span></label>
+    </fieldset>
+    <div class="grid">
+      <label>Passphrase (min. 12 characters) <input type="password" name="passphrase" minlength="12" required autocomplete="new-password"></label>
+      <label>Repeat passphrase <input type="password" name="passphrase2" minlength="12" required autocomplete="new-password"></label>
+      <div><button>Download fleet bundle</button></div>
+    </div>
+    <p class="muted">Without the passphrase the bundle is useless – it can't be reset.</p>
+  </form>
+</section>
+<section class="card">
+  <h2>Email alerts (SMTP)</h2>
+  <form method="post" action="/settings" class="form">
+    <div class="grid">
+      <label>Server <input name="smtp_host" value="{{ smtp.host }}" placeholder="smtp.example.org"></label>
+      <label>Port <input type="number" name="smtp_port" value="{{ smtp.port }}"></label>
+      <label>Encryption <select name="smtp_security">
+        <option value="starttls" {% if smtp.security == "starttls" %}selected{% endif %}>STARTTLS (587)</option>
+        <option value="tls" {% if smtp.security == "tls" %}selected{% endif %}>TLS (465)</option>
+        <option value="none" {% if smtp.security == "none" %}selected{% endif %}>none (LAN only)</option>
+      </select></label>
+      <label>User <input name="smtp_user" value="{{ smtp.user }}" autocomplete="off"></label>
+      <label>Password <input type="password" name="smtp_password" placeholder="{% if smtp.password.is_empty() %}empty{% else %}unchanged{% endif %}" autocomplete="new-password"></label>
+      <label>From <input name="smtp_from" value="{{ smtp.from }}" placeholder="skytender@example.org"></label>
+      <label>Recipients (comma-separated) <input name="smtp_to" value="{{ smtp.to }}"></label>
+      <label>"Unreachable" alert after (hours) <input type="number" min="1" name="unreachable_hours" value="{{ unreachable_hours }}"></label>
+      <label>Agent emails on its own after (minutes without server) <input type="number" min="1" name="fallback_minutes" value="{{ fallback_minutes }}"></label>
+    </div>
+    <div><button>Save</button></div>
+  </form>
+  <form method="post" action="/settings/test-mail"><button class="secondary">Send test email</button></form>
+  <p class="muted">The SMTP settings are also sent to the agents: if an agent can't reach a server for a long time and its backups keep failing, it sends the email itself. So the SMTP server must be reachable from every node.</p>
+</section>
+
+<section class="card">
+  <h2>Server</h2>
+  <table class="kv">
+    <tr><th>Server ID</th><td><code>{{ server_id }}</code></td></tr>
+    <tr><th>Fleet CA</th><td><code>{{ fleet }}</code> · <a href="/ca.pem">Download CA certificate</a> (import it as trusted in your browser/keychain to get rid of the certificate warning)</td></tr>
+    <tr><th>Epoch</th><td>{{ epoch }}</td></tr>
+    <tr><th>Data directory</th><td><code>{{ data }}</code></td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Alert history</h2>
+  {% if recent_alerts.is_empty() %}<p class="muted">No alerts.</p>{% else %}
+  <table class="compact">
+    <thead><tr><th>Since</th><th>State</th><th>Node</th><th>Message</th></tr></thead>
+    <tbody>{% for (t, s, n, m) in recent_alerts %}<tr><td>{{ t }}</td><td>{{ s }}</td><td>{{ n }}</td><td>{{ m }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

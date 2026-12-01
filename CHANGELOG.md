@@ -1,0 +1,170 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
+[Semantic Versioning](https://semver.org/).
+
+## Unreleased
+
+### Changed
+- **cbackup is now Skytender:** The program, packages and services are renamed. The binary is `skytender` (e.g. `skytender agent status`), the packages are `skytender`, the services `skytender-agent`/`skytender-server` (macOS: `de.skytender.agent`/`de.skytender.server`), the server's system user is `skytender`, and environment variables start with `SKYTENDER_` instead of `CBACKUP_`. Configuration and data move to `/etc/skytender`, `/var/lib/skytender` and `/var/lib/skytender-server` (macOS: `/Library/Application Support/skytender*`, logs in `/Library/Logs/skytender`). Emergency kits and fleet bundles are now saved as `.stkit`/`.stbundle`; files with the old extensions still open. The repository has moved to [rfoerthe/skytender](https://github.com/rfoerthe/skytender).
+- **Upgrading from cbackup:** The new package replaces the `cbackup` package, stops its services and moves configuration, repo passwords, the node identity and the server data to the new paths (`skytender migrate-legacy`), so all pairings stay valid. The server is started again if it was set up on that machine. Protocol identifiers (certificate names, mDNS service `_cbackup._tcp`, headers) are unchanged, so agents and servers of 0.4 and of this version keep working together and can be updated one by one. On macOS, Full Disk Access has to be granted again for `/usr/local/bin/skytender`. The old system user `cbackup` stays and can be removed with `userdel cbackup`. New snapshots are tagged `skytender` instead of `cbackup`; retention is unaffected, because it selects snapshots by their `plan:` tag.
+- **English throughout:** The web UI, CLI output, log messages, alert mails, the emergency kit printout and all documentation are now in English; German is no longer supported. Dates are shown as `YYYY-MM-DD HH:MM`. The emergency kit downloads as `skytender-emergency-kit-YYYYMMDD.stkit`, and `skytender kit open --out` writes `central-rclone.conf` (previously `zentral-rclone.conf`).
+- **Fleet bundle in Settings is easier to understand:** The card now explains what a Fleet bundle is (a backup of the server, so that another machine can take over without re-pairing) and how it differs from the emergency kit. Migration and standby are each listed in a table with their command and next step, and the standby command shows the real host name instead of `<this-server>`. Instead of the checkbox there are two options ("Full, with database" / "Keys only"), each stating what is preserved and what is missing.
+
+### Fixed
+- **Debian: no false "restic is missing" warning:** Installing the package no longer claims restic is missing when it is installed in `/usr/local/bin`, where the agent finds it.
+
+## 0.4.0 - 2026-12-01
+
+### Summary
+A tidier web UI: on the Node page, error messages and events are collapsed, runs can be
+paged through, and orphaned Nodes can be forgotten from the Dashboard. Only the server
+needs to be updated; 0.3.x agents keep running unchanged.
+
+### Added
+- **Forget Nodes in the Dashboard:** In the "Awaiting approval" and "Other fleets" tables, every row now has a "Forget" button. Use it to remove orphaned entries, such as old test agents or agents after `cbackup agent unpair`. If the agent keeps announcing itself on the LAN, it shows up again.
+
+### Changed
+- **Tidier "Recent runs":** Error messages are collapsed by default. An arrow after "Error" or "Warning" in the Status column expands and collapses them; expanded messages stay open across automatic refreshes. 10 runs are shown at a time, and older ones are reached via "Older ›" and "‹ Newer" (previously a fixed list of the last 25).
+- **Collapsible "Events":** This section on the Node page is collapsed by default and can be expanded and collapsed via the arrow in front of the heading.
+- **The web UI's CSS and JavaScript** are served with a content hash in the URL (`/static/app.js?v=…`) and with an ETag. After an update the browser loads the new files immediately instead of using the old ones from its cache for up to an hour.
+
+## 0.3.1 - 2026-11-30
+
+### Summary
+Server bug fix: the alert for an OAuth token that can't be renewed didn't stay open.
+0.3.0 agents don't need to be updated.
+
+### Fixed
+- **Alert for a token that can't be renewed:** The periodic alert evaluation immediately cleared the alert "Token for rclone remote … could not be renewed"; now it stays open until renewal succeeds or a new token has been put in place.
+
+## 0.3.0 - 2026-11-30
+
+### Summary
+kDrive and other OAuth providers with rotating refresh tokens now work with the central
+`rclone.conf` on all Nodes at once. Previously, a token renewal on one Node invalidated the
+token on all the others ("invalid_grant"), and every Node needed its own. Now only the server
+renews the token and distributes the valid access token. Both server and agents need to be
+updated; rclone must be installed on the server.
+
+### Added
+- **Centrally renewed OAuth tokens:** From the uploaded `rclone.conf`, the server takes over every token that has a refresh token and an expiry time (e.g. kDrive), keeps it in the vault, and renews it itself with rclone 45 minutes before it expires. The Nodes receive the `rclone.conf` without these tokens and, after each renewal, the new access token without the refresh token (`PUT /v1/rclone/tokens`). The agent writes it into its copy; a running rclone re-reads it from there as soon as its own token expires – even in the middle of a long upload.
+- **Put a new token in place:** Under Targets → rclone configuration you can paste the output of `rclone authorize "kdrive"`, for example after an "invalid_grant". For each token, the page shows until when it is valid, when it was last renewed, and whether the Nodes have it.
+- **Alert** (mail) when a token can't be renewed, with instructions.
+- **Emergency kit:** now also contains the central `rclone.conf` with the current tokens; `cbackup kit open --out` writes it as `zentral-rclone.conf`.
+
+### Changed
+- Uploading the same `rclone.conf` again doesn't bring back a token that was invalidated long ago: a token that the server renews successfully is kept as long as the uploaded one isn't newer.
+- Existing installations: On first start, the server takes over the tokens from the `rclone.conf` that was already uploaded. If a token has already been invalidated, it reports that; in that case, put a new one in place (see above).
+- If the central token expires on a Node that has no contact with the server, the job fails with a clear message instead of rclone's advice to run `rclone config reconnect`.
+- With a central configuration, a Node's emergency kit contains the server's version of it instead of the file with the short-lived tokens (otherwise the server would fetch the secrets again every 75 minutes).
+
+## 0.2.1 - 2026-11-30
+
+### Summary
+Bug fix for the update from 0.1.x: agents that had discarded the central `rclone.conf` before
+the update now get it delivered again by the server. Only the server is affected; 0.2.0
+agents don't need to be updated.
+
+### Fixed
+- **rclone.conf after an agent update:** If a 0.1.x agent had already accepted the configuration including the central `rclone.conf` (discarding the `rclone.conf` in the process), it didn't get it delivered again after updating to 0.2.0 – the web UI showed "Agent too old". For agents from 0.2.0 on, the server now also compares the checksum of the `rclone.conf` and pushes again if it differs; "Agent too old" is now based on the agent version that is reported.
+
+## 0.2.0 - 2026-11-30
+
+### Summary
+The rclone configuration can now be uploaded centrally in the web UI; the server distributes
+it, encrypted, to all Nodes. There are now also packages for ARM: Debian/Ubuntu arm64 and
+Arch Linux ARM. All packages can be built on a Mac (Arch and Debian via Lima VMs) and, after
+verification, published as a GitHub release with `./github-release.sh`. On top of that come
+clearer messages when the rclone configuration or macOS access permissions are missing.
+
+### Added
+- **Central rclone configuration:** The `rclone.conf` can be uploaded in the web UI under "Targets" (choose a file or paste its contents) and viewed; tokens and passwords are hidden, with plain text on click. The server validates the file (sections, `type`, no password-encrypted configuration), stores it encrypted in the vault, and distributes it to all Nodes along with the managed configuration. For each remote, the page shows the Targets that use it, any Targets whose remote is missing, and for each Node whether the current version has arrived.
+- Agent: An rclone.conf distributed by the server is stored as `<state_dir>/rclone.conf` (0600) and takes precedence over a local one. The agent only overwrites it when a new version is uploaded, so OAuth tokens renewed by rclone are preserved. If the server removes the central configuration, the agent deletes its copy and goes back to using the local one.
+- **Packages for ARM:** Debian/Ubuntu arm64 (`.deb` with a static musl binary) and Arch Linux ARM (aarch64).
+- Arch package: `packaging/arch/build-lima.sh` builds packages for x86_64 and aarch64 on the Mac in a Lima VM running Arch Linux ARM, each with a `.sha256`. aarch64 is built natively, including tests, and x86_64 is cross-compiled with `cargo-zigbuild`; to do this, the PKGBUILD cross-compiles whenever `CARCH` differs from the host architecture. `build.sh` forces `.pkg.tar.zst`, because Arch Linux ARM would otherwise produce `.pkg.tar.xz`.
+- Debian package: `packaging/debian/build-lima.sh` builds the `.deb` for amd64 and arm64 in a Lima VM running Debian, each with a `.sha256`, and checks them with `dpkg-deb`. The `.deb` now carries a Debian revision (e.g. `0.2.0-1`, file name `cbackup_0.2.0-1_amd64.deb`), configurable with `CBACKUP_DEB_REVISION`; this way `dpkg` treats it as an update replacing a package without a revision. `build-static.sh` now only uses `musl-gcc` for the host architecture; for a foreign one it falls back to `cargo-zigbuild`.
+- `./build-all.sh` builds all packages on the Mac in a single run: macOS via `build-pkg.sh`, Arch via the Lima VM, Debian directly with `build-local.sh`, after a `cargo clean`. A failing part doesn't hold up the others, and at the end there's a summary and a check of all `.sha256` files.
+- `./github-release.sh` publishes packages from `dist/` as a GitHub release: selection by version and package, verification of checksums, signature, notarization and package metadata, a tag from the verified commit, and a draft that is only published after a SHA-256 comparison with GitHub.
+
+### Changed
+- Debian package: The `.deb` can now also be built on macOS. There, `build-static.sh` compiles the static Linux binary with `cargo-zigbuild` (on Linux it still uses `musl-gcc`); `build-local.sh` gets by without GNU `install` and without `ar`, and doesn't pack any macOS metadata. On macOS, `build-static.sh` builds for `x86_64` if no architecture is given; `build-local.sh` without arguments builds both architectures (amd64 and arm64) including the binary; if a binary is passed in, it checks that the architecture matches. It places a `.sha256` next to the package, and so does `build-pkg.sh` for macOS (after stapling the notarization ticket).
+- macOS package: The build script now also signs the `.pkg` with a "Developer ID Installer" identity, notarizes it and staples the ticket. This lets Gatekeeper install a downloaded package with a double-click. The `.pkg` in release 0.1.0 was already built this way.
+- macOS package: The installer points out when root has no rclone configuration. The agent runs as root and can't see the user's `rclone.conf`.
+- Target form: An rclone remote with a path or an `rclone:` prefix (e.g. `rclone:pcloud:backups`) is rejected. A hint explains where the repo ends up (`<remote>:<base path>/<node ID>`).
+- Packaging: `packaging/linux/` is now called `packaging/debian/`. The systemd units as well as the sysusers and tmpfiles files shared by the Debian and Arch packages live in `packaging/systemd/`.
+
+### Fixed
+- Debian package: Installation failed on Debian 13 without systemd (e.g. in a container), because `adduser` is no longer part of the base system there. In that case `postinst` creates the `cbackup` user with `useradd`.
+- Agent: If a Target's remote is missing from the rclone configuration, the job now fails up front with an understandable message instead of rclone's error text. For an initial backup, no repo password is generated in that case. `:backend` Targets such as `:local` are exempt.
+- Agent: `cbackup agent reload` now re-detects the rclone remotes immediately; previously the server could take up to 5 minutes to notice a newly placed `rclone.conf`.
+- Agent: The warning "File(s) not readable" lists each path only once. On macOS, for "operation not permitted", it includes a hint about Full Disk Access.
+
+## 0.1.0 - 2026-11-29
+
+### Summary
+First release: agents on macOS and Linux back up selected directories with restic via
+rclone to pCloud, Internxt and kDrive, and they do so on their own, even without a server. A
+management server with a web UI finds the agents on the LAN, pairs them via a code, schedules
+and monitors the backups, prunes the repos and restores files. It can be moved to another
+machine and run twice as a standby, without any agent having to be paired again. An
+emergency kit keeps all repo passwords encrypted and at hand. Packages are available for
+Debian/Ubuntu, Arch and macOS. Still open: a sleep test on a real MacBook, and restoring to
+a different Node through the UI.
+
+### Added
+- **Agent:** its own scheduler with two kinds of schedules.
+  - Cron in local time; missed runs are caught up **once** after power-on.
+  - Opportunistic ("at least every 24 h, within the window 08:00–23:00") for laptops.
+
+  Failed runs are retried after 30 minutes (for cron at most three times per scheduled run), aborted runs always.
+- Laptop conditions per Plan:
+  - AC power only, minimum battery level, delay after boot or wake
+  - sleep is detected from the jump between wall clock and monotonic clock
+  - while a backup runs on AC power, the agent keeps the Mac awake (`caffeinate`)
+- restic runner with JSON parsing: progress, Snapshot, amount of data uploaded, throughput in Mbit/s, cloud provider retries, unreadable files.
+  - Exit codes are mapped unambiguously: success, warning, error, aborted ("Initial backup will resume").
+  - Repos are created on the first run, including a random password (file mode 0600; an existing repo is never overwritten).
+  - The agent cleans up stale locks.
+- Bandwidth rules per Plan and time of day, default excludes per operating system; the state and secrets directories are never backed up.
+- Local state in SQLite (job history, Plan state, event buffer) and a control socket for the command line: `status`, `run-now`, `jobs`, `events`, `reload`.
+- **Server with web UI** (axum, askama, htmx, embedded in the binary):
+  - Overview with alerts and running backups
+  - Node pages with Plans, history and events
+  - Forms for Targets, Sources and Plans, validated with the agent's own logic
+  - SMTP settings with a test mail
+  - Admin login (argon2)
+- **Discovery and pairing:** Agents announce themselves via mDNS (IPv4 only, on LAN interfaces). Pairing uses an 8-digit code via SPAKE2, bound to both TLS certificates. After that, agent and server talk only over mTLS with certificates from their own fleet CA; the role is checked during the TLS handshake.
+- **Central configuration:**
+  - The server distributes Targets, Sources and Plans with a revision and epoch.
+  - Agents reject configuration from an older epoch.
+  - The server adopts existing local Plans when pairing.
+- **Email alerts:** backup failed or overdue, check failed, rclone remote missing, Node unreachable, active server down, certificate expiring, restic too old. Alerts close themselves and report that.
+- **Maintenance per repo** with schedules set on the Target; only starts after the first backup and respects the laptop conditions:
+  - Prune: `forget` per Plan with its retention, then `prune`
+  - Check: `check`
+  - Data check: `check --read-data-subset`
+- **Restore:**
+  - Snapshot list and directory browser in the web UI
+  - Selection of files and folders
+  - Destination: new folder (overwrites nothing), a directory of your choice, or the original location; four overwrite modes
+  - On the command line: `snapshots`, `ls`, `restore`
+- **Fleet bundle** (CA, vault key and database, encrypted with argon2id and ChaCha20-Poly1305):
+  - Migration to another machine (epoch + 1)
+  - Setting up a standby
+  - Rebuild from the CA alone: the server takes over the configuration from the agents.
+- **Standby:**
+  - replicates the database over its own mTLS interface (port 8444)
+  - polls the agents read-only and reports an outage of the active server
+  - becomes active through promotion; a returning old server demotes itself
+- **Emergency kit:** The server collects repo passwords and rclone configurations in encrypted form and exports them password-protected. `cbackup kit open` displays them even without a server, along with instructions for plain restic.
+- **Mail from the agent:** If an agent can't reach a server with the current epoch for a longer period and a Plan keeps failing, it reports in by email itself.
+- **Certificate renewal:** The server renews agent and server certificates 60 days before they expire and the web certificate 30 days before, in each case without a restart.
+- **Packages:**
+  - Debian/Ubuntu (`.deb` with a static musl binary)
+  - Arch/EndeavourOS (PKGBUILD)
+  - macOS (`.pkg` with a universal binary, optionally signed with a Developer ID and notarized)
+
+  The packages set up the agent and start it. The server runs under its own system user `cbackup`.
+- Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).

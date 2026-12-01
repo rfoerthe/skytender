@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Snapshots {{ target }} – {{ node_name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> › Snapshots on {{ target }}</p>
+<h1>Snapshots of {{ node_name }} on {{ target }}</h1>
+{% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
+{% if snaps.is_empty() && err.is_empty() %}<p class="muted">No snapshots yet.</p>{% endif %}
+{% if !snaps.is_empty() %}
+<p class="muted">{{ snaps.len() }} snapshots, newest first. To restore, open a snapshot and select files or folders.</p>
+<table class="compact">
+  <thead><tr><th>Time</th><th>ID</th><th>Plan</th><th>Paths</th><th class="right">Files</th><th class="right">Size</th><th></th></tr></thead>
+  <tbody>
+  {% for s in snaps %}
+    <tr>
+      <td>{{ s.time }}</td><td><code>{{ s.short_id }}</code></td><td>{{ s.plan }}</td>
+      <td>{% for p in s.paths %}<a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path={{ p|urlencode }}"><code>{{ p }}</code></a><br>{% endfor %}</td>
+      <td class="right">{{ s.files }}</td><td class="right">{{ s.size }}</td>
+      <td class="right"><a class="button small" href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path=/">Browse</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

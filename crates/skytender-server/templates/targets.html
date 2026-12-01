@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Targets – Skytender{% endblock %}
+{% block content %}
+<h1>Targets <a class="button small" href="/targets/new">+ Target</a></h1>
+{% include "flash.html" %}
+<p class="muted">A target is an rclone remote. Each node gets its own restic repo there at <code>&lt;base path&gt;/&lt;node ID&gt;</code>. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
+{% if targets.is_empty() %}<p class="muted">No targets yet.</p>{% else %}
+<table>
+  <thead><tr><th>Name</th><th>rclone remote</th><th>Base path</th><th class="right">Connections</th><th>Maintenance</th><th class="right">Plans</th><th></th></tr></thead>
+  <tbody>
+  {% for (t, n, hint) in targets %}
+    <tr>
+      <td><strong>{{ t.name }}</strong></td><td><code>{{ t.remote }}:</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td><td><code>{{ t.base_path }}</code></td>
+      <td class="right">{{ t.connections }}</td>
+      <td class="muted">{% if let Some(c) = t.maintenance.prune %}Clean up <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.check %}Check <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.verify %}Data {{ t.maintenance.verify_subset }} <code>{{ c }}</code>{% endif %}</td>
+      <td class="right">{{ n }}</td>
+      <td class="right"><a href="/targets/{{ t.name }}">Edit</a>
+        <form method="post" action="/targets/{{ t.name }}/delete" class="inline" onsubmit="return confirm('Delete target {{ t.name }}?')"><button class="link danger">Delete</button></form></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<section class="card" id="rclone">
+  <h2>rclone configuration {% if rclone.is_some() %}<span class="badge ok">centrally managed</span>{% else %}<span class="badge">local per node</span>{% endif %}</h2>
+  {% if let Some(r) = rclone %}
+  <p class="muted">Uploaded {{ r.uploaded }}. Sent to all managed nodes along with their configuration; the agent stores it in its state directory (<code>rclone.conf</code>, mode 0600) and uses it instead of a local one.</p>
+  <p class="muted">The server refreshes OAuth tokens that have a refresh token (e.g. kDrive) itself, shortly before they expire, and only hands the nodes the currently valid access token. That way all nodes share one token without locking each other out. The server needs rclone and internet access for this; without a connection to the server, a node keeps working at most until its last token expires (kDrive: 2 hours).</p>
+  <table class="compact">
+    <thead><tr><th>Remote</th><th>Type</th><th>used by target</th></tr></thead>
+    <tbody>{% for (name, kind, used) in r.remotes %}<tr><td><code>{{ name }}:</code></td><td>{{ kind }}</td><td>{% if used.is_empty() %}<span class="muted">–</span>{% else %}{{ used }}{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% if !r.tokens.is_empty() %}
+  <h3>Tokens refreshed by the server</h3>
+  <table class="compact">
+    <thead><tr><th>Remote</th><th>State</th><th></th></tr></thead>
+    <tbody>{% for (name, kind, label, class, detail) in r.tokens %}<tr><td><code>{{ name }}:</code> <span class="muted">{{ kind }}</span></td><td><span class="badge {{ class }}">{{ label }}</span></td><td class="muted">{{ detail }}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+  <details{% if r.token_error %} open{% endif %}>
+    <summary>Insert a new token (e.g. after "invalid_grant")</summary>
+    <p class="muted">On a machine with a browser, run <code>rclone authorize "kdrive"</code> (the remote's backend type), log in and paste the output here. From then on the token belongs to the server alone – don't also copy it into a local rclone.conf.</p>
+    <form method="post" action="/targets/rclone/token" class="form">
+      <label>Remote <select name="remote">{% for (name, kind, used) in r.remotes %}<option value="{{ name }}"{% if name.as_str() == r.token_default.as_str() %} selected{% endif %}>{{ name }} ({{ kind }})</option>{% endfor %}</select></label>
+      <label>Output of <code>rclone authorize</code> <textarea name="token" rows="4" required spellcheck="false" placeholder='{"access_token":"…","token_type":"Bearer","refresh_token":"…","expiry":"…"}'></textarea></label>
+      <div><button>Apply token</button></div>
+    </form>
+  </details>
+  {% if !r.nodes.is_empty() %}
+  <p class="muted">Distribution: {% for (n, label, class) in r.nodes %}{{ n }} <span class="badge {{ class }}">{{ label }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</p>
+  {% endif %}
+  <details{% if reveal %} open{% endif %}>
+    <summary>Show contents {% if reveal %}(plain text – <a href="/targets#rclone">hide secrets</a>){% else %}(tokens and passwords hidden – <a href="/targets?reveal=1#rclone">show plain text</a>){% endif %}</summary>
+    <pre class="conf">{{ r.text }}</pre>
+  </details>
+  {% else %}
+  <p class="muted">No central rclone.conf yet – each node uses its local one (next to <code>agent.toml</code>, or root's). Upload the rclone.conf that <code>rclone config</code> created on your machine here (path: <code>rclone config file</code>); the server distributes it to all nodes.</p>
+  {% endif %}
+  <form method="post" action="/targets/rclone" class="form">
+    <label>Choose file <input type="file" accept=".conf,text/plain" onchange="const f=this.files[0];if(f){f.text().then(t=>{this.form.content.value=t})}"></label>
+    <label>or paste contents <textarea name="content" rows="10" required spellcheck="false" placeholder="[pcloud]&#10;type = pcloud&#10;token = {...}"></textarea></label>
+    <div><button>{% if rclone.is_some() %}Replace and distribute{% else %}Upload and distribute{% endif %}</button></div>
+  </form>
+  {% if rclone.is_some() %}
+  <form method="post" action="/targets/rclone/delete" onsubmit="return confirm('Remove the central rclone.conf? The nodes delete their copy and go back to their local rclone configuration.')">
+    <button class="link danger">Remove central rclone.conf</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,38 @@
+post_install() {
+    systemd-sysusers skytender.conf
+    # Former name cbackup: move configuration and data to the new paths (keeps the pairing)
+    local migrated=
+    if [ -d /etc/cbackup ] || [ -d /var/lib/cbackup ] || [ -d /var/lib/cbackup-server ]; then
+        systemctl disable --now cbackup-agent.service cbackup-server.service >/dev/null 2>&1 || true
+        /usr/bin/skytender migrate-legacy
+        [ -d /var/lib/skytender-server ] && chown -R skytender:skytender /var/lib/skytender-server
+        migrated=1
+    fi
+    systemd-tmpfiles --create skytender.conf
+    if [ ! -f /etc/skytender/agent.toml ]; then
+        /usr/bin/skytender agent init >/dev/null
+        echo "skytender: agent set up (/etc/skytender/agent.toml)."
+    fi
+    systemctl daemon-reload
+    systemctl enable --now skytender-agent.service
+    if [ -n "$migrated" ]; then
+        [ -f /var/lib/skytender-server/fleet/ca.pem ] && systemctl enable --now skytender-server.service
+        echo "skytender: migrated from cbackup; pairing and configuration were kept."
+        echo "skytender: the old system user 'cbackup' is no longer used (remove it with: userdel cbackup)."
+    else
+        sleep 1
+        echo "skytender: agent is running. Pairing code: $(/usr/bin/skytender agent pairing-code 2>/dev/null)"
+    fi
+}
+
+post_upgrade() {
+    systemd-sysusers skytender.conf
+    systemd-tmpfiles --create skytender.conf
+    systemctl daemon-reload
+    systemctl try-restart skytender-agent.service skytender-server.service
+}
+
+pre_remove() {
+    systemctl disable --now skytender-agent.service skytender-server.service 2>/dev/null || true
+    echo "skytender: configuration (/etc/skytender) and data (/var/lib/skytender*) are kept."
+}

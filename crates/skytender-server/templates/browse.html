@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Snapshot {{ snap[..8] }} – {{ node_name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> ›
+  <a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots">Snapshots on {{ target }}</a> › <code>{{ snap[..8] }}</code></p>
+<h1>Restore from <code>{{ snap[..8] }}</code></h1>
+{% include "flash.html" %}
+{% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
+<p class="path">
+{% for (p, label) in crumbs %}<a href="?path={{ p|urlencode }}">{{ label }}</a>{% if !loop.last %}{% if !loop.first %}/{% endif %}{% endif %}{% endfor %}
+</p>
+<form method="post" action="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ snap }}/restore">
+<input type="hidden" name="path" value="{{ path }}">
+<table class="compact browse">
+  <thead><tr><th class="sel"></th><th>Name</th><th class="right">Size</th><th>Modified</th></tr></thead>
+  <tbody>
+  {% if path != "/" %}<tr><td></td><td><a href="?path={{ parent|urlencode }}">⬆︎ ..</a></td><td></td><td></td></tr>{% endif %}
+  {% for e in entries %}
+    <tr>
+      <td class="sel"><input type="checkbox" name="sel" value="{{ e.path }}"></td>
+      <td>{% if e.is_dir %}<a href="?path={{ e.path|urlencode }}">📁 {{ e.name }}/</a>{% else %}📄 {{ e.name }}{% endif %}</td>
+      <td class="right">{{ e.size }}</td><td class="muted">{{ e.mtime }}</td>
+    </tr>
+  {% endfor %}
+  {% if entries.is_empty() && err.is_empty() %}<tr><td></td><td class="muted" colspan="3">empty</td></tr>{% endif %}
+  </tbody>
+</table>
+<p><label class="check"><input type="checkbox" name="sel" value="{{ path }}"> restore the entire directory <code>{{ path }}</code></label></p>
+<fieldset class="restore">
+  <legend>Restore to</legend>
+  <label class="check"><input type="radio" name="dest_mode" value="default" checked> <span>a new folder in the agent's restore directory (<code>{{ restore_dir }}</code>) – <strong>overwrites nothing</strong></span></label>
+  <label class="check"><input type="radio" name="dest_mode" value="custom"> <span>a custom destination directory on the node:</span></label>
+  <input name="dest" placeholder="/ (= original location) or e.g. /home/me/restore" size="40">
+  <p class="muted">restic recreates the full original path under the destination (destination <code>/</code> = back to the original location).</p>
+  <label>Existing files
+    <select name="overwrite">
+      {% for (value, label) in modes %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <div><button>Restore selected</button></div>
+</fieldset>
+</form>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% if !node.running.is_empty() %}
+<section>
+  <h2>Running now</h2>
+  {% for r in node.running %}
+  <div class="run big"><strong>{{ r.plan }}</strong> → {{ r.target }}{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
+    <progress max="100" value="{{ r.percent }}"></progress> <span>{{ r.percent }}% read</span> <span class="muted">{{ r.detail }}</span></div>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section>
+  <h2>Plans <a class="button small" href="/nodes/{{ node.id }}/plans/new">+ Plan</a></h2>
+  {% if plans.is_empty() %}<p class="muted">No plans yet.</p>{% else %}
+  <table>
+    <thead><tr><th>Plan</th><th>What → Where</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
+    <tbody>
+    {% for p in plans %}
+      <tr class="{% if !p.enabled %}disabled{% endif %}">
+        <td><strong>{{ p.name }}</strong>{% if !p.enabled %} <span class="badge muted">off</span>{% endif %}</td>
+        <td>{{ p.source }} → {{ p.target }}</td>
+        <td>{{ p.schedule }}{% if !p.conditions.is_empty() %}<br><span class="muted">{{ p.conditions }}</span>{% endif %}</td>
+        <td>{{ p.last_success }}</td>
+        <td><span class="badge {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
+        <td>{{ p.next_due }}</td>
+        <td class="right">
+          <button class="small" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML">Back up now</button>
+          <a href="/nodes/{{ node.id }}/plans/{{ p.name }}">Edit</a>
+          <form method="post" action="/nodes/{{ node.id }}/plans/{{ p.name }}/delete" class="inline" onsubmit="return confirm('Delete plan {{ p.name }}? The repo and snapshots are kept.')"><button class="link danger">Delete</button></form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+{% if !maint.is_empty() || !targets.is_empty() %}
+<section>
+  <h2>Maintenance &amp; Snapshots</h2>
+  <p class="muted">Browse and restore snapshots:
+    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots">{{ t }}</a> {% endfor %}</p>
+  {% if !maint.is_empty() %}
+  <table class="compact">
+    <thead><tr><th>Target</th><th>Task</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
+    <tbody>
+    {% for m in maint %}
+      <tr>
+        <td>{{ m.target }}</td><td>{{ m.label }}</td><td>{{ m.schedule }}</td><td>{{ m.last_success }}</td>
+        <td><span class="badge {{ m.status_class }}">{{ m.status }}</span>{% if !m.note.is_empty() %}<br><span class="muted">{{ m.note }}</span>{% endif %}</td>
+        <td>{{ m.next_due }}</td>
+        <td class="right"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+<section>
+  <h2>Recent runs</h2>
+  <input type="hidden" id="runs-page" name="runs_page" value="{{ runs_page }}">
+  {% if jobs.is_empty() %}<p class="muted">No runs reported yet.</p>{% else %}
+  <table class="compact">
+    <thead><tr><th>#</th><th>Plan</th><th>Trigger</th><th>Start</th><th>Duration</th><th>Status</th><th class="right">New</th><th class="right">Upload</th><th class="right">Mbit/s</th><th class="right">Retries</th><th>Snapshot</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td class="muted">{{ j.id }}</td><td>{{ j.plan }}</td><td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
+        <td><span class="badge {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details">▸</button>{% endif %}</td>
+        <td class="right">{{ j.new_files }}</td><td class="right">{{ j.uploaded }}</td><td class="right">{{ j.mbit }}</td><td class="right">{{ j.retries }}</td>
+        <td><code>{{ j.snapshot }}</code></td>
+      </tr>
+      {% if !j.error.is_empty() %}<tr class="error-row" data-toggled="run-{{ j.id }}" hidden><td></td><td colspan="10">{{ j.error }}</td></tr>
+      {% else if !j.detail.is_empty() %}<tr class="detail-row"><td></td><td colspan="10">{{ j.detail }}</td></tr>{% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if runs_pages > 1 %}
+  <div class="pager">
+    <button class="small secondary" {% if runs_page <= 1 %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page - 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="this">‹ Newer</button>
+    <span class="muted">Page {{ runs_page }} of {{ runs_pages }} · {{ runs_total }} runs</span>
+    <button class="small secondary" {% if runs_page >= runs_pages %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page + 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="this">Older ›</button>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section>
+  <h2><button type="button" class="link toggle section" data-toggle="events" aria-expanded="false" title="Show/hide events">▸</button>Events</h2>
+  <ul class="events" data-toggled="events" hidden>
+  {% for e in events %}<li><span class="muted">{{ e.time }}</span> {{ e.text }}</li>{% endfor %}
+  </ul>
+</section>

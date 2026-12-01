@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}{{ node.name }} – Skytender{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Dashboard</a> › {{ node.name }}</p>
+<h1>{{ node.name }} {% if node.online %}<span class="badge ok">online</span>{% else %}<span class="badge warn">offline</span>{% endif %}</h1>
+<p class="muted">{{ node.os }} · Agent {{ version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
+{% include "flash.html" %}
+<div id="flash"></div>
+{% if !node.error.is_empty() %}<div class="flash warn">Last poll failed: {{ node.error }}</div>{% endif %}
+
+{% if !paired %}
+<section class="card">
+  <h2>Pairing</h2>
+  {% if state == "foreign" %}<p>This agent belongs to another fleet. To take it over, run <code>sudo skytender agent unpair</code> on the node and restart the agent.</p>
+  {% else %}
+  <p>Enter the agent's pairing code (from the agent's log or <code>sudo skytender agent pairing-code</code>).</p>
+  <form method="post" action="/nodes/{{ node.id }}/pair" class="inline">
+    <input name="code" placeholder="ABCD-EFGH" size="10" required autocomplete="off" autofocus>
+    <button>Pair</button>
+  </form>
+  {% endif %}
+</section>
+{% else %}
+
+<div class="actions">
+  <form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary">Poll status now</button></form>
+  <span class="badge {{ node.sync_class }}">Configuration: {{ node.sync }}</span>
+  {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
+</div>
+
+<div id="node-body" hx-get="/p/nodes/{{ node.id }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-include="#runs-page">
+{{ body|safe }}
+</div>
+
+<section>
+  <h2>Sources <a class="button small" href="/nodes/{{ node.id }}/sources/new">+ Source</a></h2>
+  {% if sources.is_empty() %}<p class="muted">No sources yet.</p>{% else %}
+  <table>
+    <thead><tr><th>Name</th><th>Paths</th><th>Excludes</th><th>Options</th><th></th></tr></thead>
+    <tbody>
+    {% for s in sources %}
+      <tr>
+        <td><strong>{{ s.name }}</strong></td>
+        <td>{% for p in s.paths %}<code>{{ p }}</code><br>{% endfor %}</td>
+        <td>{% for e in s.excludes %}<code>{{ e }}</code><br>{% endfor %}</td>
+        <td class="muted">{% if s.default_excludes %}OS excludes {% endif %}{% if s.exclude_caches %}CACHEDIR.TAG {% endif %}{% if s.one_file_system %}one file system{% endif %}</td>
+        <td class="right"><a href="/nodes/{{ node.id }}/sources/{{ s.name }}">Edit</a>
+          <form method="post" action="/nodes/{{ node.id }}/sources/{{ s.name }}/delete" class="inline" onsubmit="return confirm('Delete source {{ s.name }}?')"><button class="link danger">Delete</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Node settings</h2>
+  <form method="post" action="/nodes/{{ node.id }}/settings" class="grid">
+    <label>Parallel jobs <input type="number" name="max_parallel_jobs" min="1" max="8" value="{{ max_parallel }}"></label>
+    <label>Static address (if no mDNS) <input name="static_addr" value="{{ static_addr }}" placeholder="e.g. 192.168.1.20"></label>
+    <div><button>Save</button></div>
+  </form>
+  <p class="muted">rclone remotes on the node: {% if remotes.is_empty() %}none reported{% else %}{{ remotes }}{% endif %}</p>
+  <form method="post" action="/nodes/{{ node.id }}/forget" onsubmit="return confirm('Remove node from management? Backups on the node keep running.')">
+    <button class="link danger">Forget node</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

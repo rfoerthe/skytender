@@ -1,0 +1,25 @@
+[Unit]
+Description=Skytender backup agent (restic/rclone)
+Documentation=file:///usr/share/doc/skytender/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=SKYTENDER_CONFIG=/etc/skytender/agent.toml
+ExecStart=/usr/bin/skytender agent run
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=30
+# Only the agent gets SIGTERM and stops restic itself with SIGINT;
+# everything is killed only after TimeoutStopSec.
+KillMode=mixed
+TimeoutStopSec=60
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077
+# Runs as root so restic can read all selected paths.
+
+[Install]
+WantedBy=multi-user.target

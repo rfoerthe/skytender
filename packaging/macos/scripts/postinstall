@@ -1,0 +1,43 @@
+#!/bin/sh
+# Skytender – set up and start the agent
+CONF="/Library/Application Support/skytender/agent.toml"
+
+# Former name cbackup: remove its launchd jobs and binary, move configuration and data
+migrated=
+server=
+if [ -d "/Library/Application Support/cbackup" ] || [ -d "/Library/Application Support/cbackup-server" ]; then
+    for l in de.cbackup.agent de.cbackup.server; do launchctl bootout "system/$l" 2>/dev/null || true; done
+    [ -f /Library/LaunchDaemons/de.cbackup.server.plist ] && server=1
+    rm -f /Library/LaunchDaemons/de.cbackup.agent.plist /Library/LaunchDaemons/de.cbackup.server.plist /usr/local/bin/cbackup
+    rm -rf /usr/local/share/cbackup
+    pkgutil --forget de.cbackup.pkg >/dev/null 2>&1 || true
+    /usr/local/bin/skytender migrate-legacy
+    migrated=1
+fi
+
+mkdir -p /Library/Logs/skytender
+if [ ! -f "$CONF" ]; then
+    /usr/local/bin/skytender agent init >/dev/null 2>&1 && echo "skytender: agent set up ($CONF)"
+fi
+launchctl bootstrap system /Library/LaunchDaemons/de.skytender.agent.plist 2>/dev/null || launchctl kickstart -k system/de.skytender.agent
+if [ -n "$server" ]; then
+    install -m644 /usr/local/share/skytender/de.skytender.server.plist /Library/LaunchDaemons/
+    launchctl bootstrap system /Library/LaunchDaemons/de.skytender.server.plist 2>/dev/null || true
+fi
+sleep 2
+if [ -n "$migrated" ]; then
+    echo "skytender: migrated from cbackup; pairing and configuration were kept."
+    echo "skytender: grant Full Disk Access to /usr/local/bin/skytender again (System Settings → Privacy & Security),"
+    echo "           then remove the old cbackup entry there."
+else
+    echo "skytender: pairing code: $(/usr/local/bin/skytender agent pairing-code 2>/dev/null)"
+fi
+if [ ! -x /opt/homebrew/bin/restic ] && [ ! -x /usr/local/bin/restic ]; then
+    echo "skytender: restic is missing – brew install restic rclone"
+fi
+if [ ! -f "/Library/Application Support/skytender/rclone.conf" ] && [ ! -f /var/root/.config/rclone/rclone.conf ]; then
+    echo "skytender: no rclone configuration for root – the agent runs as root. For example:"
+    echo "  sudo install -m 600 ~/.config/rclone/rclone.conf \"/Library/Application Support/skytender/rclone.conf\""
+    echo "  sudo skytender agent reload"
+fi
+exit 0

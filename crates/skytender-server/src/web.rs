@@ -1,0 +1,1915 @@
+//! Web UI: server-rendered (askama), live sections via htmx.
+
+use std::collections::HashMap;
+
+use askama::Template;
+use axum::extract::{Form, Path, Query, Request, State as AxState};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use skytender_agent::config::validate;
+use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
+use skytender_proto::config::{AgentConfig, BandwidthRule, Conditions, Maintenance, Plan, Retention, Schedule, Source, Target};
+use skytender_proto::event::{Event, EventKind};
+use skytender_proto::status::{JobKind, JobRecord, JobStatus};
+use chrono::{DateTime, Local, Utc};
+use rust_embed::RustEmbed;
+use serde::Deserialize;
+
+use crate::db::{NodeRow, NodeState};
+use crate::mail::Smtp;
+use crate::{State, agents, auth};
+
+#[derive(RustEmbed)]
+#[folder = "static/"]
+struct Assets;
+
+pub fn router(st: State) -> Router {
+    let protected = Router::new()
+        .route("/", get(dashboard))
+        .route("/p/dashboard", get(dashboard_partial))
+        .route("/nodes/{id}", get(node_page))
+        .route("/p/nodes/{id}", get(node_partial))
+        .route("/nodes/{id}/pair", post(node_pair))
+        .route("/nodes/{id}/settings", post(node_settings))
+        .route("/nodes/{id}/forget", post(node_forget))
+        .route("/nodes/{id}/poll", post(node_poll))
+        .route("/nodes/{id}/plans/{name}/run", post(plan_run))
+        .route("/nodes/{id}/maintenance/{target}/{kind}/run", post(maintenance_run))
+        .route("/nodes/{id}/targets/{target}/snapshots", get(snapshots_page))
+        .route("/nodes/{id}/targets/{target}/snapshots/{snap}", get(browse_page))
+        .route("/nodes/{id}/targets/{target}/snapshots/{snap}/restore", post(restore_submit))
+        .route("/nodes/{id}/sources/new", get(source_new).post(source_create))
+        .route("/nodes/{id}/sources/{name}", get(source_edit).post(source_update))
+        .route("/nodes/{id}/sources/{name}/delete", post(source_delete))
+        .route("/nodes/{id}/plans/new", get(plan_new).post(plan_create))
+        .route("/nodes/{id}/plans/{name}", get(plan_edit).post(plan_update))
+        .route("/nodes/{id}/plans/{name}/delete", post(plan_delete))
+        .route("/targets", get(targets_page))
+        .route("/targets/new", get(target_new).post(target_create))
+        .route("/targets/rclone", post(rclone_save))
+        .route("/targets/rclone/delete", post(rclone_delete))
+        .route("/targets/rclone/token", post(rclone_token))
+        .route("/targets/{name}", get(target_edit).post(target_update))
+        .route("/targets/{name}/delete", post(target_delete))
+        .route("/settings", get(settings_page).post(settings_save))
+        .route("/settings/test-mail", post(settings_test_mail))
+        .route("/settings/promote", post(settings_promote))
+        .route("/settings/bundle", post(settings_bundle))
+        .route("/settings/emergency-kit", post(settings_kit))
+        .route("/p/banner", get(banner))
+        .route("/logout", post(logout))
+        .route_layer(middleware::from_fn_with_state(st.clone(), require_login));
+    Router::new()
+        .merge(protected)
+        .route("/login", get(login_page).post(login))
+        .route("/static/{*file}", get(static_file))
+        .route("/ca.pem", get(ca_pem))
+        .with_state(st)
+}
+
+// ------------------------------------------------------------------ Basics
+
+pub struct WebError(String);
+
+impl<E: std::fmt::Display> From<E> for WebError {
+    fn from(e: E) -> Self {
+        WebError(format!("{e:#}"))
+    }
+}
+
+impl IntoResponse for WebError {
+    fn into_response(self) -> Response {
+        tracing::warn!("web error: {}", self.0);
+        let page = ErrorTpl { nav: "", msg: self.0 };
+        (StatusCode::INTERNAL_SERVER_ERROR, Html(page.render().unwrap_or_default())).into_response()
+    }
+}
+
+type WebResult<T = Response> = Result<T, WebError>;
+
+fn html(t: impl Template) -> WebResult {
+    Ok(Html(t.render()?).into_response())
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn back(path: &str, ok: Option<&str>, err: Option<&str>) -> Response {
+    let mut url = path.to_string();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    if let Some(m) = ok {
+        url.push_str(&format!("{sep}msg={}", enc(m)));
+    } else if let Some(e) = err {
+        url.push_str(&format!("{sep}err={}", enc(e)));
+    }
+    Redirect::to(&url).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct Flash {
+    msg: Option<String>,
+    err: Option<String>,
+}
+
+fn cookie_token(h: &HeaderMap) -> Option<String> {
+    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == auth::COOKIE).then(|| v.to_string())
+    })
+}
+
+/// POST requests a standby or fenced server still accepts.
+fn allowed_when_passive(path: &str) -> bool {
+    matches!(path, "/logout" | "/settings/promote" | "/settings/test-mail" | "/settings/bundle" | "/settings/emergency-kit")
+        || (path.starts_with("/nodes/") && path.ends_with("/poll"))
+}
+
+async fn require_login(AxState(st): AxState<State>, req: Request, next: Next) -> Response {
+    match cookie_token(req.headers()) {
+        Some(t) if st.sessions.valid(&t) => {
+            if req.method() == axum::http::Method::POST
+                && st.mode() != crate::role::Mode::Active
+                && !allowed_when_passive(req.uri().path())
+            {
+                let msg = format!("This server is {} – make changes on the active server", st.mode().label());
+                if req.headers().contains_key("hx-request") {
+                    return Html(format!(r#"<div class="flash err">{msg}</div>"#)).into_response();
+                }
+                return back("/settings", None, Some(&msg));
+            }
+            next.run(req).await
+        }
+        _ => {
+            if req.headers().contains_key("hx-request") {
+                let mut r = StatusCode::UNAUTHORIZED.into_response();
+                r.headers_mut().insert("HX-Redirect", HeaderValue::from_static("/login"));
+                r
+            } else {
+                Redirect::to("/login").into_response()
+            }
+        }
+    }
+}
+
+fn fmt_time(t: Option<DateTime<Utc>>) -> String {
+    let Some(t) = t else { return "–".into() };
+    let l = t.with_timezone(&Local);
+    if l.date_naive() == Local::now().date_naive() {
+        l.format("today %H:%M").to_string()
+    } else {
+        l.format("%m-%d %H:%M").to_string()
+    }
+}
+
+fn fmt_ago(t: Option<DateTime<Utc>>) -> String {
+    let Some(t) = t else { return "never".into() };
+    let s = (Utc::now() - t).num_seconds().max(0);
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        3600..=172_799 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+fn fmt_secs(s: u64) -> String {
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s / 60),
+        _ => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+    }
+}
+
+fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
+    match s {
+        Some(JobStatus::Success) => ("ok", "ok"),
+        Some(JobStatus::Warning) => ("warning", "warn"),
+        Some(JobStatus::Failed) => ("failed", "err"),
+        Some(JobStatus::Interrupted) => ("interrupted", "warn"),
+        Some(JobStatus::Running) => ("running", "run"),
+        None => ("–", "muted"),
+    }
+}
+
+fn online(n: &NodeRow) -> bool {
+    n.last_contact.is_some_and(|t| (Utc::now() - t).num_seconds() < 120)
+        && n.last_error.is_none()
+}
+
+// ------------------------------------------------------------------ View models
+
+struct NodeView {
+    id: String,
+    name: String,
+    os: String,
+    addr: String,
+    online: bool,
+    last_contact: String,
+    error: String,
+    sync: String,
+    sync_class: &'static str,
+    plans_ok: usize,
+    plans_bad: usize,
+    plans_total: usize,
+    running: Vec<RunView>,
+}
+
+struct RunView {
+    plan: String,
+    target: String,
+    percent: String,
+    detail: String,
+    initial: bool,
+}
+
+struct PlanView {
+    name: String,
+    source: String,
+    target: String,
+    schedule: String,
+    conditions: String,
+    last_success: String,
+    status: &'static str,
+    status_class: &'static str,
+    next_due: String,
+    note: String,
+    enabled: bool,
+}
+
+struct JobView {
+    id: i64,
+    plan: String,
+    trigger: String,
+    start: String,
+    duration: String,
+    status: &'static str,
+    status_class: &'static str,
+    new_files: String,
+    uploaded: String,
+    mbit: String,
+    retries: u32,
+    snapshot: String,
+    error: String,
+    detail: String,
+}
+
+struct MaintView {
+    kind: &'static str,
+    label: &'static str,
+    target: String,
+    schedule: String,
+    last_success: String,
+    status: &'static str,
+    status_class: &'static str,
+    next_due: String,
+    note: String,
+}
+
+struct EventView {
+    time: String,
+    text: String,
+}
+
+struct AlertView {
+    kind: String,
+    node_id: String,
+    node: String,
+    message: String,
+    since: String,
+}
+
+struct SimpleNode {
+    id: String,
+    name: String,
+    os: String,
+    addr: String,
+    seen: String,
+    fleet: String,
+}
+
+fn sync_state(n: &NodeRow, epoch: u64) -> (String, &'static str) {
+    if n.config_rev == 0 {
+        ("configured locally".into(), "muted")
+    } else if n.managed && n.applied_rev == n.config_rev && n.applied_epoch == epoch {
+        (format!("up to date (rev {})", n.config_rev), "ok")
+    } else {
+        (format!("pending (rev {} → {})", n.applied_rev, n.config_rev), "warn")
+    }
+}
+
+fn node_view(st: &State, n: &NodeRow) -> NodeView {
+    let epoch = st.db.epoch().unwrap_or(1);
+    let (sync, sync_class) = sync_state(n, epoch);
+    let (mut ok, mut bad, mut total) = (0, 0, 0);
+    let mut running = Vec::new();
+    if let Some(s) = &n.status {
+        for p in s.agent.plans.iter().filter(|p| p.enabled && p.kind == JobKind::Backup) {
+            total += 1;
+            if p.consecutive_failures > 0 || matches!(p.last_status, Some(JobStatus::Failed)) {
+                bad += 1;
+            } else if p.last_success.is_some() {
+                ok += 1;
+            }
+        }
+        running = s.agent.running.iter().map(run_view).collect();
+    }
+    NodeView {
+        id: n.id.clone(),
+        name: n.display_name().to_string(),
+        os: n.os.clone(),
+        addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
+        online: online(n),
+        last_contact: fmt_ago(n.last_contact),
+        error: n.last_error.clone().unwrap_or_default(),
+        sync,
+        sync_class,
+        plans_ok: ok,
+        plans_bad: bad,
+        plans_total: total,
+        running,
+    }
+}
+
+fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
+    let (percent, detail) = match &r.progress {
+        Some(p) => (
+            format!("{:.0}", p.percent_done * 100.0),
+            format!(
+                "{} / {} · running for {}",
+                skytender_agent::fmt_bytes(p.bytes_done),
+                skytender_agent::fmt_bytes(p.total_bytes),
+                fmt_secs(p.seconds_elapsed)
+            ),
+        ),
+        None => ("0".into(), "starting …".into()),
+    };
+    let plan = if r.kind == JobKind::Backup { r.plan.clone() } else { r.kind.label().to_string() };
+    RunView { plan, target: r.target.clone(), percent, detail, initial: r.initial }
+}
+
+fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
+    let plans = st.db.plans(&n.id).unwrap_or_default();
+    let status = n.status.as_ref();
+    let mut out = Vec::new();
+    // Server-side definitions; for unmanaged nodes, the agent's own plans
+    let defs: Vec<Plan> = if plans.is_empty() { status.map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans };
+    for p in defs {
+        let ps = status.and_then(|s| s.agent.plans.iter().find(|x| x.name == p.name));
+        let running = status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name));
+        let (label, class) = if running { ("running", "run") } else { status_label(ps.and_then(|x| x.last_status)) };
+        let mut note = Vec::new();
+        if ps.is_none() {
+            note.push("not on the node yet".to_string());
+        }
+        if let Some(x) = ps {
+            if x.consecutive_failures > 0 {
+                note.push(format!("{} failures in a row", x.consecutive_failures));
+            }
+            if let Some(b) = &x.blocked_by {
+                note.push(b.clone());
+            }
+            if x.queued {
+                note.push("queued".into());
+            }
+        }
+        out.push(PlanView {
+            name: p.name.clone(),
+            source: p.source.clone(),
+            target: p.target.clone(),
+            schedule: p.schedule.describe(),
+            conditions: p.conditions.describe(),
+            last_success: fmt_time(ps.and_then(|x| x.last_success)),
+            status: label,
+            status_class: class,
+            next_due: fmt_time(ps.and_then(|x| x.next_due)),
+            note: note.join(", "),
+            enabled: p.enabled,
+        });
+    }
+    out
+}
+
+fn maint_views(n: &NodeRow) -> Vec<MaintView> {
+    let Some(s) = &n.status else { return vec![] };
+    s.agent
+        .plans
+        .iter()
+        .filter(|t| t.kind.is_maintenance())
+        .map(|t| {
+            let running = s.agent.running.iter().any(|r| r.plan == t.name);
+            let (status, status_class) = if running { ("running", "run") } else { status_label(t.last_status) };
+            let mut note = Vec::new();
+            if let Some(b) = &t.blocked_by {
+                note.push(b.clone());
+            }
+            if t.queued {
+                note.push("queued".into());
+            }
+            MaintView {
+                kind: t.kind.as_str(),
+                label: t.kind.label(),
+                target: t.target.clone(),
+                schedule: t.schedule.clone(),
+                last_success: fmt_time(t.last_success),
+                status,
+                status_class,
+                next_due: fmt_time(t.next_due),
+                note: note.join(", "),
+            }
+        })
+        .collect()
+}
+
+/// Targets a node uses (for snapshot links).
+fn node_targets(st: &State, n: &NodeRow) -> Vec<String> {
+    let mut t: Vec<String> = st.db.plans(&n.id).unwrap_or_default().into_iter().map(|p| p.target).collect();
+    if t.is_empty()
+        && let Some(s) = &n.status
+    {
+        t = s.config.plans.iter().map(|p| p.target.clone()).collect();
+    }
+    t.sort();
+    t.dedup();
+    t
+}
+
+fn job_view(j: &JobRecord) -> JobView {
+    let (status, status_class) = status_label(Some(j.status));
+    JobView {
+        id: j.id,
+        plan: if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} · {}", j.kind.label(), j.target) },
+        trigger: format!("{}{}", trigger_label(j.trigger), if j.initial { " · initial backup" } else { "" }),
+        start: fmt_time(Some(j.started_at)),
+        duration: j.duration_secs.map(|s| fmt_secs(s as u64)).unwrap_or_else(|| "–".into()),
+        status,
+        status_class,
+        new_files: j.files_new.map(|n| n.to_string()).unwrap_or_else(|| "–".into()),
+        uploaded: j.data_added_packed.or(j.data_added).map(skytender_agent::fmt_bytes).unwrap_or_else(|| "–".into()),
+        mbit: j.upload_mbit_s().map(|m| format!("{m:.0}")).unwrap_or_else(|| "–".into()),
+        retries: j.retries,
+        snapshot: j.snapshot_id.as_deref().map(|s| s[..s.len().min(8)].to_string()).unwrap_or_else(|| "–".into()),
+        error: j.error.clone().unwrap_or_default(),
+        detail: j.detail.clone().unwrap_or_default(),
+    }
+}
+
+fn trigger_label(t: skytender_proto::status::Trigger) -> &'static str {
+    use skytender_proto::status::Trigger::*;
+    match t {
+        Schedule => "schedule",
+        CatchUp => "catch-up",
+        Retry => "retry",
+        Manual => "manual",
+    }
+}
+
+fn event_view(e: &Event) -> EventView {
+    let text = match &e.kind {
+        EventKind::AgentStarted { version, .. } => format!("Agent {version} started"),
+        EventKind::AgentStopping => "Agent stopped".into(),
+        EventKind::ConfigLoaded { rev, epoch, plans } => format!("Configuration loaded (rev {rev}, epoch {epoch}, {plans} plans)"),
+        EventKind::ConfigRejected { error } => format!("Configuration rejected: {error}"),
+        EventKind::Woke { slept_secs } => format!("Woke from sleep ({})", fmt_secs(*slept_secs)),
+        EventKind::JobStarted { plan, trigger, initial, job_kind, target, .. } => match job_kind {
+            JobKind::Backup => {
+                format!("{plan}: started ({}{})", trigger_label(*trigger), if *initial { ", initial backup" } else { "" })
+            }
+            k => format!("{} {target}: started ({})", k.label(), trigger_label(*trigger)),
+        },
+        EventKind::JobFinished { job } => {
+            let what = if job.kind == JobKind::Backup { job.plan.clone() } else { format!("{} {}", job.kind.label(), job.target) };
+            let detail = job.detail.as_deref().map(|d| format!(" – {d}")).unwrap_or_default();
+            format!("{what}: {}{detail}", status_label(Some(job.status)).0)
+        }
+        EventKind::RepoInitialized { target, .. } => format!("Repo created on {target}"),
+        EventKind::Paired { fleet } => format!("Paired (fleet {fleet})"),
+        EventKind::PasswordGenerated { target, path } => format!("Repo password for {target} generated ({path}) – back it up!"),
+    };
+    EventView { time: fmt_time(Some(e.ts)), text }
+}
+
+fn alert_views(st: &State) -> Vec<AlertView> {
+    let names: HashMap<String, String> =
+        st.db.nodes().unwrap_or_default().into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
+    st.db
+        .open_alerts()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| AlertView {
+            kind: a.kind.clone(),
+            node: a.node_id.as_ref().and_then(|i| names.get(i).cloned()).unwrap_or_default(),
+            node_id: a.node_id.unwrap_or_default(),
+            message: a.message,
+            since: fmt_ago(Some(a.raised_at)),
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------------ Templates
+
+#[derive(Template)]
+#[template(path = "error.html")]
+struct ErrorTpl {
+    nav: &'static str,
+    msg: String,
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginTpl {
+    nav: &'static str,
+    err: String,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard_body.html")]
+struct DashboardBody {
+    alerts: Vec<AlertView>,
+    paired: Vec<NodeView>,
+    pending: Vec<SimpleNode>,
+    foreign: Vec<SimpleNode>,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct DashboardTpl {
+    nav: &'static str,
+    flash: Flash,
+    body: String,
+}
+
+#[derive(Template)]
+#[template(path = "node_body.html")]
+struct NodeBody {
+    node: NodeView,
+    plans: Vec<PlanView>,
+    maint: Vec<MaintView>,
+    targets: Vec<String>,
+    jobs: Vec<JobView>,
+    /// Current page of runs (1 = newest) and total number of pages.
+    runs_page: usize,
+    runs_pages: usize,
+    runs_total: usize,
+    events: Vec<EventView>,
+}
+
+/// Runs per page in "Recent runs".
+const RUNS_PER_PAGE: usize = 10;
+
+#[derive(Deserialize, Default)]
+struct RunsQuery {
+    runs_page: Option<usize>,
+}
+
+#[derive(Template)]
+#[template(path = "node.html")]
+struct NodeTpl {
+    nav: &'static str,
+    flash: Flash,
+    node: NodeView,
+    paired: bool,
+    state: &'static str,
+    managed: bool,
+    sources: Vec<Source>,
+    max_parallel: usize,
+    static_addr: String,
+    remotes: String,
+    version: String,
+    body: String,
+}
+
+#[derive(Template)]
+#[template(path = "source_form.html")]
+struct SourceFormTpl {
+    nav: &'static str,
+    node_id: String,
+    node_name: String,
+    original: String,
+    err: String,
+    name: String,
+    paths: String,
+    excludes: String,
+    default_excludes: bool,
+    exclude_caches: bool,
+    one_file_system: bool,
+}
+
+#[derive(Template)]
+#[template(path = "plan_form.html")]
+struct PlanFormTpl {
+    nav: &'static str,
+    node_id: String,
+    node_name: String,
+    original: String,
+    err: String,
+    sources: Vec<String>,
+    targets: Vec<String>,
+    f: PlanForm,
+}
+
+#[derive(Template)]
+#[template(path = "targets.html")]
+struct TargetsTpl {
+    nav: &'static str,
+    flash: Flash,
+    /// Target, number of plans, hint about the remote (empty = fine).
+    targets: Vec<(Target, usize, String)>,
+    rclone: Option<RcloneView>,
+    reveal: bool,
+}
+
+/// Central rclone.conf for display.
+struct RcloneView {
+    uploaded: String,
+    /// Remote, type, targets using it.
+    remotes: Vec<(String, String, String)>,
+    /// OAuth tokens refreshed by the server: remote, type, state, badge class, detail.
+    tokens: Vec<(String, String, String, &'static str, String)>,
+    /// A token has expired and couldn't be refreshed.
+    token_error: bool,
+    /// Preselected remote in the "new token" form.
+    token_default: String,
+    /// Text with the current tokens (secrets masked unless `reveal`).
+    text: String,
+    /// Node, state, badge class.
+    nodes: Vec<(String, String, &'static str)>,
+}
+
+#[derive(Deserialize, Default)]
+struct TargetsQuery {
+    msg: Option<String>,
+    err: Option<String>,
+    reveal: Option<u8>,
+}
+
+#[derive(Template)]
+#[template(path = "target_form.html")]
+struct TargetFormTpl {
+    nav: &'static str,
+    original: String,
+    err: String,
+    f: TargetForm,
+}
+
+#[derive(Template)]
+#[template(path = "settings.html")]
+struct SettingsTpl {
+    nav: &'static str,
+    flash: Flash,
+    mode: &'static str,
+    passive: bool,
+    replica_source: String,
+    last_replica: String,
+    active_seen: String,
+    fenced_by: String,
+    secrets: Vec<(String, String, usize)>,
+    secrets_missing: Vec<String>,
+    smtp: Smtp,
+    unreachable_hours: String,
+    fallback_minutes: String,
+    server_id: String,
+    fleet: String,
+    epoch: u64,
+    data: String,
+    /// Hostname the UI was accessed under (for command examples)
+    host: String,
+    recent_alerts: Vec<(String, String, String, String)>,
+}
+
+// ------------------------------------------------------------------ Login
+
+async fn login_page() -> WebResult {
+    html(LoginTpl { nav: "", err: String::new() })
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    password: String,
+}
+
+async fn login(AxState(st): AxState<State>, Form(f): Form<LoginForm>) -> WebResult {
+    let hash = st.db.setting("admin_hash")?.unwrap_or_default();
+    if !auth::verify_password(&f.password, &hash) {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        return html(LoginTpl { nav: "", err: "Wrong password".into() });
+    }
+    let token = st.sessions.create();
+    let mut r = Redirect::to("/").into_response();
+    r.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!("{}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200", auth::COOKIE))?,
+    );
+    Ok(r)
+}
+
+async fn logout(AxState(st): AxState<State>, headers: HeaderMap) -> WebResult {
+    if let Some(t) = cookie_token(&headers) {
+        st.sessions.remove(&t);
+    }
+    let mut r = Redirect::to("/login").into_response();
+    r.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!("{}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0", auth::COOKIE))?,
+    );
+    Ok(r)
+}
+
+/// Short content hash of an embedded file (for ETag and cache busting).
+fn asset_hash(c: &rust_embed::EmbeddedFile) -> String {
+    c.metadata.sha256_hash()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// URL of a static file including its content hash (`/static/app.js?v=…`): after an update
+/// the URL changes, so the browser is guaranteed to fetch the new file.
+pub(crate) fn asset_url(file: &str) -> String {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+    let mut m = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(file.to_string())
+        .or_insert_with(|| match Assets::get(file) {
+            Some(c) => format!("/static/{file}?v={}", asset_hash(&c)),
+            None => format!("/static/{file}"),
+        })
+        .clone()
+}
+
+/// Static files with an ETag (content hash) and `no-cache`: the browser revalidates every
+/// time and usually just gets a 304, but right after an update it gets the new file.
+async fn static_file(Path(file): Path<String>, headers: HeaderMap) -> Response {
+    let Some(c) = Assets::get(&file) else { return StatusCode::NOT_FOUND.into_response() };
+    let etag = format!("\"{}\"", asset_hash(&c));
+    let cache = [(header::ETAG, etag.clone()), (header::CACHE_CONTROL, "no-cache".to_string())];
+    let matches = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"));
+    if matches {
+        return (StatusCode::NOT_MODIFIED, cache).into_response();
+    }
+    let mime = if file.ends_with(".js") {
+        "text/javascript"
+    } else if file.ends_with(".css") {
+        "text/css"
+    } else {
+        "application/octet-stream"
+    };
+    (cache, [(header::CONTENT_TYPE, mime)], c.data.into_owned()).into_response()
+}
+
+async fn ca_pem(AxState(st): AxState<State>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-pem-file"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"skytender-fleet-ca.pem\""),
+        ],
+        st.fleet().ca.cert_pem.clone(),
+    )
+        .into_response()
+}
+
+// ------------------------------------------------------------------ Dashboard
+
+fn dashboard_body(st: &State) -> WebResult<String> {
+    let nodes = st.db.nodes()?;
+    let simple = |n: &NodeRow| SimpleNode {
+        id: n.id.clone(),
+        name: n.display_name().to_string(),
+        os: n.os.clone(),
+        addr: n.addrs.join(", "),
+        seen: fmt_ago(n.last_seen),
+        fleet: n.fleet.clone(),
+    };
+    Ok(DashboardBody {
+        alerts: alert_views(st),
+        paired: nodes.iter().filter(|n| n.state == NodeState::Paired).map(|n| node_view(st, n)).collect(),
+        pending: nodes.iter().filter(|n| n.state == NodeState::Pending).map(simple).collect(),
+        foreign: nodes.iter().filter(|n| n.state == NodeState::Foreign).map(simple).collect(),
+    }
+    .render()?)
+}
+
+async fn dashboard(AxState(st): AxState<State>, Query(flash): Query<Flash>) -> WebResult {
+    html(DashboardTpl { nav: "dashboard", flash, body: dashboard_body(&st)? })
+}
+
+async fn dashboard_partial(AxState(st): AxState<State>) -> WebResult {
+    Ok(Html(dashboard_body(&st)?).into_response())
+}
+
+// ------------------------------------------------------------------ Node
+
+fn load_node(st: &State, id: &str) -> WebResult<NodeRow> {
+    st.db.node(id)?.ok_or_else(|| WebError(format!("Unknown node {id}")))
+}
+
+fn node_body(st: &State, n: &NodeRow, runs_page: usize) -> WebResult<String> {
+    let runs_total = st.db.job_count(&n.id)?;
+    let runs_pages = runs_total.div_ceil(RUNS_PER_PAGE).max(1);
+    let runs_page = runs_page.clamp(1, runs_pages);
+    Ok(NodeBody {
+        node: node_view(st, n),
+        plans: plan_views(st, n),
+        maint: maint_views(n),
+        targets: node_targets(st, n),
+        jobs: st.db.jobs_page(&n.id, RUNS_PER_PAGE, (runs_page - 1) * RUNS_PER_PAGE)?.iter().map(job_view).collect(),
+        runs_page,
+        runs_pages,
+        runs_total,
+        events: st.db.recent_events(&n.id, 25)?.iter().map(event_view).collect(),
+    }
+    .render()?)
+}
+
+async fn node_page(AxState(st): AxState<State>, Path(id): Path<String>, Query(flash): Query<Flash>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let sources = st.db.sources(&id)?;
+    let sources = if sources.is_empty() && !n.managed {
+        n.status.as_ref().map(|s| s.config.sources.clone()).unwrap_or_default()
+    } else {
+        sources
+    };
+    html(NodeTpl {
+        nav: "dashboard",
+        flash,
+        node: node_view(&st, &n),
+        paired: n.state == NodeState::Paired,
+        state: n.state.as_str(),
+        managed: n.config_rev > 0,
+        sources,
+        max_parallel: n.max_parallel_jobs,
+        static_addr: n.static_addr.clone().unwrap_or_default(),
+        remotes: n.status.as_ref().map(|s| s.remotes.join(", ")).unwrap_or_default(),
+        version: n.version.clone(),
+        body: node_body(&st, &n, 1)?,
+    })
+}
+
+async fn node_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<RunsQuery>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    Ok(Html(node_body(&st, &n, q.runs_page.unwrap_or(1))?).into_response())
+}
+
+#[derive(Deserialize)]
+struct PairForm {
+    code: String,
+}
+
+async fn node_pair(AxState(st): AxState<State>, Path(id): Path<String>, Form(f): Form<PairForm>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let path = format!("/nodes/{id}");
+    Ok(match agents::pair(&st, &n, &f.code).await {
+        Ok(name) => back(&path, Some(&format!("{name} is paired")), None),
+        Err(e) => back(&path, None, Some(&format!("Pairing failed: {e:#}"))),
+    })
+}
+
+#[derive(Deserialize)]
+struct NodeSettingsForm {
+    max_parallel_jobs: usize,
+    static_addr: String,
+}
+
+async fn node_settings(AxState(st): AxState<State>, Path(id): Path<String>, Form(f): Form<NodeSettingsForm>) -> WebResult {
+    let path = format!("/nodes/{id}");
+    if f.max_parallel_jobs == 0 || f.max_parallel_jobs > 8 {
+        return Ok(back(&path, None, Some("Parallel jobs: 1 to 8")));
+    }
+    let addr = f.static_addr.trim();
+    st.db.set_node_settings(&id, f.max_parallel_jobs, (!addr.is_empty()).then_some(addr))?;
+    st.poke.notify_one();
+    Ok(back(&path, Some("Settings saved"), None))
+}
+
+async fn node_forget(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+    st.db.delete_node(&id)?;
+    Ok(back("/", Some("Node removed (it will reappear as long as it keeps announcing itself on the LAN)"), None))
+}
+
+async fn node_poll(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+    let path = format!("/nodes/{id}");
+    Ok(match agents::poll(&st, &id).await {
+        Ok(()) => back(&path, Some("Status updated"), None),
+        Err(e) => {
+            st.db.contact_error(&id, &format!("{e:#}"))?;
+            back(&path, None, Some(&format!("Poll failed: {e:#}")))
+        }
+    })
+}
+
+async fn plan_run(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let (class, msg) = match agents::run_plan(&st, &n, &name).await {
+        Ok(m) => ("ok", m),
+        Err(e) => ("err", format!("{e:#}")),
+    };
+    st.poke.notify_one();
+    let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
+    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+}
+
+// ------------------------------------------------------------------ Validation
+
+/// Validates a node's configuration using the agent's own logic.
+fn check_node_config(st: &State, n: &NodeRow, sources: Vec<Source>, plans: Vec<Plan>) -> Result<(), String> {
+    let cfg = AgentConfig {
+        node_id: n.id.clone(),
+        node_name: n.display_name().to_string(),
+        rev: 0,
+        epoch: 0,
+        agent: Default::default(),
+        targets: st.db.targets().map_err(|e| e.to_string())?,
+        sources,
+        plans,
+    };
+    // Drop the "…:\n  - " header of the agent's error list and join the items on one line.
+    validate(&cfg).map(|_| ()).map_err(|e| {
+        let e = e.to_string();
+        let items = e.split_once(":\n  - ").map_or(e.as_str(), |(_, rest)| rest);
+        items.replace("\n  - ", "; ")
+    })
+}
+
+fn reserved(name: &str) -> bool {
+    matches!(name, "new" | "delete") || name.contains(':')
+}
+
+// ------------------------------------------------------------------ Sources
+
+#[derive(Deserialize, Default)]
+struct SourceForm {
+    name: String,
+    paths: String,
+    #[serde(default)]
+    excludes: String,
+    default_excludes: Option<String>,
+    exclude_caches: Option<String>,
+    one_file_system: Option<String>,
+}
+
+fn lines(s: &str) -> Vec<String> {
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+fn source_tpl(n: &NodeRow, original: &str, err: String, s: &Source) -> SourceFormTpl {
+    SourceFormTpl {
+        nav: "dashboard",
+        node_id: n.id.clone(),
+        node_name: n.display_name().to_string(),
+        original: original.to_string(),
+        err,
+        name: s.name.clone(),
+        paths: s.paths.join("\n"),
+        excludes: s.excludes.join("\n"),
+        default_excludes: s.default_excludes,
+        exclude_caches: s.exclude_caches,
+        one_file_system: s.one_file_system,
+    }
+}
+
+async fn source_new(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let blank = Source {
+        name: String::new(),
+        paths: vec![],
+        excludes: vec![],
+        default_excludes: true,
+        exclude_caches: true,
+        one_file_system: false,
+    };
+    html(source_tpl(&n, "", String::new(), &blank))
+}
+
+async fn source_edit(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let s = st.db.sources(&id)?.into_iter().find(|s| s.name == name).ok_or_else(|| WebError("Unknown source".into()))?;
+    html(source_tpl(&n, &name, String::new(), &s))
+}
+
+async fn source_create(st: AxState<State>, Path(id): Path<String>, f: Form<SourceForm>) -> WebResult {
+    save_source(st, id, String::new(), f).await
+}
+
+async fn source_update(st: AxState<State>, Path((id, name)): Path<(String, String)>, f: Form<SourceForm>) -> WebResult {
+    save_source(st, id, name, f).await
+}
+
+async fn save_source(AxState(st): AxState<State>, id: String, original: String, Form(f): Form<SourceForm>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let s = Source {
+        name: f.name.trim().to_string(),
+        paths: lines(&f.paths),
+        excludes: lines(&f.excludes),
+        default_excludes: f.default_excludes.is_some(),
+        exclude_caches: f.exclude_caches.is_some(),
+        one_file_system: f.one_file_system.is_some(),
+    };
+    let mut sources: Vec<Source> = st.db.sources(&id)?.into_iter().filter(|x| x.name != original).collect();
+    let mut plans = st.db.plans(&id)?;
+    if !original.is_empty() && original != s.name {
+        for p in plans.iter_mut().filter(|p| p.source == original) {
+            p.source = s.name.clone();
+        }
+    }
+    let err = if reserved(&s.name) {
+        Some("Name is reserved".to_string())
+    } else if sources.iter().any(|x| x.name == s.name) {
+        Some(format!("Source '{}' already exists", s.name))
+    } else {
+        sources.push(s.clone());
+        check_node_config(&st, &n, sources, plans.clone()).err()
+    };
+    if let Some(e) = err {
+        return html(source_tpl(&n, &original, e, &s));
+    }
+    if !original.is_empty() && original != s.name {
+        st.db.delete_item(&id, "source", &original)?;
+        for p in &plans {
+            st.db.put_item(&id, "plan", &p.name, p)?;
+        }
+    }
+    st.db.put_item(&id, "source", &s.name, &s)?;
+    st.db.bump_rev(&id)?;
+    st.poke.notify_one();
+    Ok(back(&format!("/nodes/{id}"), Some(&format!("Source {} saved", s.name)), None))
+}
+
+async fn source_delete(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let path = format!("/nodes/{id}");
+    let users: Vec<String> = st.db.plans(&id)?.into_iter().filter(|p| p.source == name).map(|p| p.name).collect();
+    if !users.is_empty() {
+        return Ok(back(&path, None, Some(&format!("Source is still used by: {}", users.join(", ")))));
+    }
+    st.db.delete_item(&id, "source", &name)?;
+    st.db.bump_rev(&id)?;
+    st.poke.notify_one();
+    Ok(back(&path, Some(&format!("Source {name} deleted")), None))
+}
+
+// ------------------------------------------------------------------ Plans
+
+#[derive(Deserialize, Default, Clone)]
+struct PlanForm {
+    name: String,
+    source: String,
+    target: String,
+    kind: String,
+    #[serde(default)]
+    cron: String,
+    #[serde(default)]
+    every: String,
+    #[serde(default)]
+    window: String,
+    ac_only: Option<String>,
+    #[serde(default)]
+    min_battery: String,
+    #[serde(default)]
+    wake_delay: String,
+    #[serde(default)]
+    upload_kib: String,
+    #[serde(default)]
+    bw_window: String,
+    keep_daily: u32,
+    keep_weekly: u32,
+    keep_monthly: u32,
+    keep_yearly: u32,
+    enabled: Option<String>,
+    #[serde(default)]
+    tags: String,
+}
+
+impl PlanForm {
+    fn from_plan(p: &Plan) -> Self {
+        let d = |x: Option<std::time::Duration>| x.map(|d| humantime::format_duration(d).to_string()).unwrap_or_default();
+        let bw = p.bandwidth.first();
+        PlanForm {
+            name: p.name.clone(),
+            source: p.source.clone(),
+            target: p.target.clone(),
+            kind: if p.schedule.cron.is_some() { "cron".into() } else { "every".into() },
+            cron: p.schedule.cron.clone().unwrap_or_default(),
+            every: d(p.schedule.every),
+            window: p.schedule.window.map(|w| w.to_string()).unwrap_or_default(),
+            ac_only: p.conditions.ac_only.then(|| "on".into()),
+            min_battery: p.conditions.min_battery.map(|b| b.to_string()).unwrap_or_default(),
+            wake_delay: d(p.conditions.wake_delay),
+            upload_kib: bw.and_then(|b| b.upload_kib).map(|k| k.to_string()).unwrap_or_default(),
+            bw_window: bw.and_then(|b| b.window).map(|w| w.to_string()).unwrap_or_default(),
+            keep_daily: p.retention.daily,
+            keep_weekly: p.retention.weekly,
+            keep_monthly: p.retention.monthly,
+            keep_yearly: p.retention.yearly,
+            enabled: p.enabled.then(|| "on".into()),
+            tags: p.tags.join(", "),
+        }
+    }
+
+    fn to_plan(&self) -> Result<Plan, String> {
+        let opt = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
+        let dur = |s: &str, what: &str| -> Result<Option<std::time::Duration>, String> {
+            opt(s).map(|v| humantime::parse_duration(&v).map_err(|e| format!("{what} '{v}': {e}"))).transpose()
+        };
+        let window = |s: &str| -> Result<Option<skytender_proto::TimeWindow>, String> {
+            opt(s).map(|v| v.parse()).transpose()
+        };
+        let schedule = if self.kind == "cron" {
+            Schedule { cron: opt(&self.cron), every: None, window: None }
+        } else {
+            Schedule { cron: None, every: dur(&self.every, "Interval")?, window: window(&self.window)? }
+        };
+        let upload = opt(&self.upload_kib).map(|v| v.parse::<u32>().map_err(|_| format!("Upload limit '{v}' is not a number"))).transpose()?;
+        let bandwidth = if upload.is_some() {
+            vec![BandwidthRule { window: window(&self.bw_window)?, upload_kib: upload, download_kib: None }]
+        } else {
+            vec![]
+        };
+        Ok(Plan {
+            name: self.name.trim().to_string(),
+            source: self.source.clone(),
+            target: self.target.clone(),
+            schedule,
+            conditions: Conditions {
+                ac_only: self.ac_only.is_some(),
+                min_battery: opt(&self.min_battery)
+                    .map(|v| v.parse::<u8>().map_err(|_| format!("Battery level '{v}' is not a number from 0 to 100")))
+                    .transpose()?,
+                wake_delay: dur(&self.wake_delay, "Wake delay")?,
+            },
+            bandwidth,
+            retention: Retention {
+                daily: self.keep_daily,
+                weekly: self.keep_weekly,
+                monthly: self.keep_monthly,
+                yearly: self.keep_yearly,
+            },
+            enabled: self.enabled.is_some(),
+            tags: self.tags.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).collect(),
+        })
+    }
+}
+
+fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -> WebResult<PlanFormTpl> {
+    Ok(PlanFormTpl {
+        nav: "dashboard",
+        node_id: n.id.clone(),
+        node_name: n.display_name().to_string(),
+        original: original.to_string(),
+        err,
+        sources: st.db.sources(&n.id)?.into_iter().map(|s| s.name).collect(),
+        targets: st.db.targets()?.into_iter().map(|t| t.name).collect(),
+        f,
+    })
+}
+
+async fn plan_new(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let r = Retention::default();
+    let f = PlanForm {
+        kind: "cron".into(),
+        cron: "0 1 * * *".into(),
+        every: "24h".into(),
+        keep_daily: r.daily,
+        keep_weekly: r.weekly,
+        keep_monthly: r.monthly,
+        keep_yearly: r.yearly,
+        enabled: Some("on".into()),
+        ..Default::default()
+    };
+    html(plan_tpl(&st, &n, "", String::new(), f)?)
+}
+
+async fn plan_edit(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let p = st.db.plans(&id)?.into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
+    html(plan_tpl(&st, &n, &name, String::new(), PlanForm::from_plan(&p))?)
+}
+
+async fn plan_create(st: AxState<State>, Path(id): Path<String>, f: Form<PlanForm>) -> WebResult {
+    save_plan(st, id, String::new(), f).await
+}
+
+async fn plan_update(st: AxState<State>, Path((id, name)): Path<(String, String)>, f: Form<PlanForm>) -> WebResult {
+    save_plan(st, id, name, f).await
+}
+
+async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Form(f): Form<PlanForm>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let plan = match f.to_plan() {
+        Ok(p) => p,
+        Err(e) => return html(plan_tpl(&st, &n, &original, e, f)?),
+    };
+    let mut plans: Vec<Plan> = st.db.plans(&id)?.into_iter().filter(|x| x.name != original).collect();
+    let err = if reserved(&plan.name) {
+        Some("Name is reserved".to_string())
+    } else if plans.iter().any(|x| x.name == plan.name) {
+        Some(format!("Plan '{}' already exists", plan.name))
+    } else {
+        plans.push(plan.clone());
+        check_node_config(&st, &n, st.db.sources(&id)?, plans).err()
+    };
+    if let Some(e) = err {
+        return html(plan_tpl(&st, &n, &original, e, f)?);
+    }
+    if !original.is_empty() && original != plan.name {
+        st.db.delete_item(&id, "plan", &original)?;
+    }
+    st.db.put_item(&id, "plan", &plan.name, &plan)?;
+    st.db.bump_rev(&id)?;
+    st.poke.notify_one();
+    Ok(back(&format!("/nodes/{id}"), Some(&format!("Plan {} saved", plan.name)), None))
+}
+
+async fn plan_delete(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    st.db.delete_item(&id, "plan", &name)?;
+    st.db.bump_rev(&id)?;
+    st.poke.notify_one();
+    Ok(back(&format!("/nodes/{id}"), Some(&format!("Plan {name} deleted (repo and snapshots are kept)")), None))
+}
+
+// ------------------------------------------------------------------ Targets
+
+#[derive(Deserialize, Default)]
+struct TargetForm {
+    name: String,
+    remote: String,
+    base_path: String,
+    connections: u32,
+    #[serde(default)]
+    prune: String,
+    #[serde(default)]
+    check: String,
+    #[serde(default)]
+    verify: String,
+    #[serde(default)]
+    verify_subset: String,
+}
+
+impl TargetForm {
+    fn from_target(t: &Target) -> Self {
+        let m = &t.maintenance;
+        TargetForm {
+            name: t.name.clone(),
+            remote: t.remote.clone(),
+            base_path: t.base_path.clone(),
+            connections: t.connections,
+            prune: m.prune.clone().unwrap_or_default(),
+            check: m.check.clone().unwrap_or_default(),
+            verify: m.verify.clone().unwrap_or_default(),
+            verify_subset: m.verify_subset.clone(),
+        }
+    }
+}
+
+fn target_users(st: &State, name: &str) -> WebResult<Vec<String>> {
+    let names: HashMap<String, String> =
+        st.db.nodes()?.into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
+    Ok(st
+        .db
+        .all_plans()?
+        .into_iter()
+        .filter(|(_, p)| p.target == name)
+        .map(|(node, p)| format!("{} ({})", p.name, names.get(&node).cloned().unwrap_or(node)))
+        .collect())
+}
+
+async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>) -> WebResult {
+    let conf = crate::rclone::load(&st)?;
+    let remotes = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
+    let all = st.db.targets()?;
+    let mut targets = Vec::new();
+    for t in &all {
+        let n = target_users(&st, &t.name)?.len();
+        let hint = if conf.is_some() && !t.remote.starts_with(':') && !remotes.iter().any(|r| r.name == t.remote) {
+            "missing from rclone.conf".to_string()
+        } else {
+            String::new()
+        };
+        targets.push((t.clone(), n, hint));
+    }
+    let reveal = q.reveal == Some(1);
+    let rclone = match conf {
+        None => None,
+        Some((text, at)) => {
+            let tokens = crate::rclone::tokens(&st)?;
+            let sha = crate::rclone::sha256(&crate::rclone::distributed(&text, &tokens.keys().cloned().collect::<Vec<_>>()));
+            let want_tokens = crate::rclone::tokens_digest(&crate::rclone::agent_tokens(&st)?);
+            let nodes = st
+                .db
+                .nodes()?
+                .into_iter()
+                .filter(|n| n.state == NodeState::Paired)
+                .map(|n| {
+                    let have = n.status.as_ref().and_then(|s| s.rclone_config_sha256.clone());
+                    let (label, class) = if n.config_rev == 0 {
+                        ("once it has a plan".to_string(), "muted")
+                    } else if have.as_deref() == Some(sha.as_str()) {
+                        match n.status.as_ref().map(|s| &s.rclone_tokens) {
+                            _ if tokens.is_empty() => ("up to date".into(), "ok"),
+                            Some(Some(t)) if *t == want_tokens => ("up to date".into(), "ok"),
+                            Some(Some(_)) => ("tokens pending".into(), "warn"),
+                            _ => ("agent too old – doesn't get centrally refreshed tokens (needs 0.3.0)".into(), "err"),
+                        }
+                    } else if !crate::rclone::agent_supports(&n.version) {
+                        ("agent too old – can't apply the rclone.conf".into(), "err")
+                    } else {
+                        ("pending".into(), "warn")
+                    };
+                    (n.display_name().to_string(), label, class)
+                })
+                .collect();
+            Some(RcloneView {
+                uploaded: fmt_time(at),
+                remotes: remotes
+                    .iter()
+                    .map(|r| {
+                        let used: Vec<&str> = all.iter().filter(|t| t.remote == r.name).map(|t| t.name.as_str()).collect();
+                        (r.name.clone(), r.kind.clone(), used.join(", "))
+                    })
+                    .collect(),
+                token_error: tokens
+                    .values()
+                    .any(|t| t.error.is_some() && crate::rclone::expiry(&t.token).is_none_or(|u| u <= Utc::now())),
+                token_default: tokens
+                    .iter()
+                    .find(|(_, t)| t.error.is_some())
+                    .or(tokens.iter().next())
+                    .map(|(k, _)| k.clone())
+                    .or_else(|| remotes.iter().find(|r| r.kind == "kdrive").map(|r| r.name.clone()))
+                    .unwrap_or_default(),
+                tokens: tokens
+                    .iter()
+                    .map(|(name, t)| {
+                        let until = crate::rclone::expiry(&t.token);
+                        let valid = until.is_some_and(|u| u > Utc::now());
+                        let (label, class) = match (&t.error, valid) {
+                            (Some(_), false) => ("expired – new token needed".to_string(), "err"),
+                            (Some(_), true) => ("refresh failed".to_string(), "warn"),
+                            (None, true) => (format!("valid until {}", fmt_time(until)), "ok"),
+                            (None, false) => ("refreshing".to_string(), "warn"),
+                        };
+                        let detail = match &t.error {
+                            Some(e) => format!("{} · {e}", fmt_time(t.error_at)),
+                            None => format!("last refreshed {}", fmt_time(t.refreshed_at)),
+                        };
+                        let kind = remotes.iter().find(|r| &r.name == name).map(|r| r.kind.clone()).unwrap_or_default();
+                        (name.clone(), kind, label, class, detail)
+                    })
+                    .collect(),
+                text: {
+                    let full = crate::rclone::merged(&text, &tokens);
+                    if reveal { full } else { crate::rclone::masked(&full) }
+                },
+                nodes,
+            })
+        }
+    };
+    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err }, targets, rclone, reveal })
+}
+
+#[derive(Deserialize)]
+struct RcloneForm {
+    content: String,
+}
+
+async fn rclone_save(AxState(st): AxState<State>, Form(f): Form<RcloneForm>) -> WebResult {
+    let text = crate::rclone::normalize(&f.content);
+    if let Err(e) = crate::rclone::validate(&text) {
+        return Ok(back("/targets", None, Some(&format!("rclone.conf not saved: {e}"))));
+    }
+    let unchanged = crate::rclone::load(&st)?.is_some_and(|(c, _)| c == text);
+    if unchanged {
+        return Ok(back("/targets", Some("rclone.conf unchanged"), None));
+    }
+    crate::rclone::save(&st, &text).await?;
+    st.db.bump_all_paired()?;
+    st.poke.notify_one();
+    let n = crate::rclone::remotes(&text).len();
+    tracing::info!(remotes = n, "rclone.conf uploaded");
+    let oauth: Vec<String> = crate::rclone::oauth_remotes(&text).into_iter().map(|(n, _)| n).collect();
+    let mut msg = format!("rclone.conf with {n} remote(s) saved – distributing it to the nodes");
+    if !oauth.is_empty() {
+        msg.push_str(&format!(
+            ". From now on only the server refreshes the tokens of {} – stop using these exact tokens on your machine (a refresh there would invalidate the server's).",
+            oauth.join(", ")
+        ));
+    }
+    Ok(back("/targets", Some(&msg), None))
+}
+
+#[derive(Deserialize)]
+struct RcloneTokenForm {
+    remote: String,
+    token: String,
+}
+
+/// New OAuth token for a remote (output of `rclone authorize`).
+async fn rclone_token(AxState(st): AxState<State>, Form(f): Form<RcloneTokenForm>) -> WebResult {
+    match crate::rclone::set_token(&st, f.remote.trim(), &f.token).await {
+        Ok(first) => {
+            if first {
+                // Remote is centrally managed for the first time → the distributed version changes
+                st.db.bump_all_paired()?;
+            }
+            st.poke.notify_one();
+            tracing::info!(remote = %f.remote.trim(), "OAuth token set");
+            Ok(back("/targets", Some(&format!("Token for {} saved – it goes out to the nodes shortly", f.remote.trim())), None))
+        }
+        Err(e) => Ok(back("/targets", None, Some(&format!("Token not saved: {e:#}")))),
+    }
+}
+
+async fn rclone_delete(AxState(st): AxState<State>) -> WebResult {
+    crate::rclone::delete(&st).await?;
+    st.db.bump_all_paired()?;
+    st.poke.notify_one();
+    tracing::info!("central rclone.conf removed");
+    Ok(back("/targets", Some("Central rclone.conf removed – the nodes are back to their local one"), None))
+}
+
+async fn target_new() -> WebResult {
+    let mut f = TargetForm::from_target(&Target {
+        name: String::new(),
+        remote: String::new(),
+        base_path: "restic".into(),
+        connections: 16,
+        password_file: None,
+        maintenance: Maintenance::default(),
+    });
+    f.name.clear();
+    html(TargetFormTpl { nav: "targets", original: String::new(), err: String::new(), f })
+}
+
+async fn target_edit(AxState(st): AxState<State>, Path(name): Path<String>) -> WebResult {
+    let t = st.db.target(&name)?.ok_or_else(|| WebError("Unknown target".into()))?;
+    html(TargetFormTpl { nav: "targets", original: name, err: String::new(), f: TargetForm::from_target(&t) })
+}
+
+async fn target_create(st: AxState<State>, f: Form<TargetForm>) -> WebResult {
+    save_target(st, String::new(), f).await
+}
+
+async fn target_update(st: AxState<State>, Path(name): Path<String>, f: Form<TargetForm>) -> WebResult {
+    save_target(st, name, f).await
+}
+
+async fn save_target(AxState(st): AxState<State>, original: String, Form(f): Form<TargetForm>) -> WebResult {
+    let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    let t = Target {
+        name: f.name.trim().to_string(),
+        remote: f.remote.trim().trim_end_matches(':').to_string(),
+        base_path: f.base_path.trim().to_string(),
+        connections: f.connections,
+        password_file: None,
+        maintenance: Maintenance {
+            prune: opt(&f.prune),
+            check: opt(&f.check),
+            verify: opt(&f.verify),
+            verify_subset: f.verify_subset.trim().to_string(),
+        },
+    };
+    let cron_err = [("Clean up", &t.maintenance.prune), ("Check", &t.maintenance.check), ("Data check", &t.maintenance.verify)]
+        .into_iter()
+        .find_map(|(what, c)| {
+            let c = c.as_ref()?;
+            skytender_agent::schedule::CompiledSchedule::compile(&Schedule { cron: Some(c.clone()), every: None, window: None })
+                .err()
+                .map(|e| format!("{what}: {e}"))
+        });
+    let err = if let Some(e) = cron_err {
+        Some(e)
+    } else if t.maintenance.verify.is_some() && t.maintenance.verify_subset.is_empty() {
+        Some("Data check subset is missing (e.g. 5%)".to_string())
+    } else if t.name.is_empty() || t.name.contains(['/', ' ']) || reserved(&t.name) {
+        Some("Invalid name (no spaces or '/')".to_string())
+    } else if t.remote.is_empty() {
+        Some("rclone remote is missing".to_string())
+    } else if t.remote.trim_start_matches(':').contains(':') {
+        Some(format!(
+            "rclone remote: enter just the name, e.g. pcloud – without \"rclone:\" and without a path (that goes in the base path). You entered: {}",
+            t.remote
+        ))
+    } else if t.connections == 0 || t.connections > 64 {
+        Some("Connections: 1 to 64".to_string())
+    } else if t.base_path.is_empty() {
+        Some("Base path is missing".to_string())
+    } else if original != t.name && st.db.target(&t.name)?.is_some() {
+        Some(format!("Target '{}' already exists", t.name))
+    } else if !original.is_empty() && original != t.name && !target_users(&st, &original)?.is_empty() {
+        Some("A target that is in use can't be renamed".to_string())
+    } else {
+        None
+    };
+    if let Some(e) = err {
+        return html(TargetFormTpl { nav: "targets", original, err: e, f: TargetForm::from_target(&t) });
+    }
+    if !original.is_empty() && original != t.name {
+        st.db.delete_target(&original)?;
+    }
+    st.db.put_target(&t)?;
+    st.db.bump_revs_for_target(&t.name)?;
+    st.poke.notify_one();
+    Ok(back("/targets", Some(&format!("Target {} saved", t.name)), None))
+}
+
+async fn target_delete(AxState(st): AxState<State>, Path(name): Path<String>) -> WebResult {
+    let users = target_users(&st, &name)?;
+    if !users.is_empty() {
+        return Ok(back("/targets", None, Some(&format!("Target is still used by: {}", users.join(", ")))));
+    }
+    st.db.delete_target(&name)?;
+    Ok(back("/targets", Some(&format!("Target {name} deleted")), None))
+}
+
+// ------------------------------------------------------------------ Settings
+
+async fn settings_page(AxState(st): AxState<State>, Query(flash): Query<Flash>, headers: HeaderMap) -> WebResult {
+    let names: HashMap<String, String> =
+        st.db.nodes()?.into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
+    let recent_alerts = st
+        .db
+        .recent_alerts(30)?
+        .into_iter()
+        .map(|a| {
+            (
+                fmt_time(Some(a.raised_at)),
+                a.cleared_at.map(|c| format!("resolved {}", fmt_time(Some(c)))).unwrap_or_else(|| "open".into()),
+                a.node_id.and_then(|i| names.get(&i).cloned()).unwrap_or_default(),
+                a.message,
+            )
+        })
+        .collect();
+    let role = st.role();
+    let (secrets, secrets_missing) = match crate::kit::build(&st) {
+        Ok(k) => (
+            k.nodes
+                .iter()
+                .map(|n| (n.secrets.node_name.clone(), fmt_time(Some(n.collected_at)), n.secrets.repos.iter().filter(|r| r.password.is_some()).count()))
+                .collect(),
+            k.missing,
+        ),
+        Err(e) => (vec![], vec![format!("Can't read the vault: {e:#}")]),
+    };
+    html(SettingsTpl {
+        nav: "settings",
+        flash,
+        mode: role.mode.label(),
+        passive: role.mode != crate::role::Mode::Active,
+        replica_source: role.replica_source.clone().unwrap_or_default(),
+        last_replica: fmt_ago(*crate::lock(&st.last_replica)),
+        active_seen: fmt_ago(*crate::lock(&st.active_seen)),
+        fenced_by: role.fenced_by_epoch.map(|e| e.to_string()).unwrap_or_default(),
+        secrets,
+        secrets_missing,
+        smtp: crate::mail::load(&st.db)?,
+        unreachable_hours: st.db.setting("alert_unreachable_hours")?.unwrap_or_else(|| "168".into()),
+        fallback_minutes: st.db.setting("agent_fallback_minutes")?.unwrap_or_else(|| "1440".into()),
+        server_id: st.fleet().server_id.clone(),
+        fleet: st.fleet().fingerprint(),
+        epoch: st.db.epoch()?,
+        data: st.data.display().to_string(),
+        host: request_host(&headers).unwrap_or_else(|| "<this-server>".into()),
+        recent_alerts,
+    })
+}
+
+/// Hostname from the Host header, without the port.
+fn request_host(h: &HeaderMap) -> Option<String> {
+    let v = h.get(header::HOST)?.to_str().ok()?;
+    let name = match v.strip_prefix('[') {
+        Some(rest) => format!("[{}]", rest.split(']').next()?),
+        None => v.split(':').next()?.to_string(),
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+#[derive(Deserialize)]
+struct SettingsForm {
+    smtp_host: String,
+    smtp_port: u16,
+    smtp_security: String,
+    smtp_user: String,
+    smtp_password: String,
+    smtp_from: String,
+    smtp_to: String,
+    unreachable_hours: u32,
+    fallback_minutes: u32,
+}
+
+async fn settings_save(AxState(st): AxState<State>, Form(f): Form<SettingsForm>) -> WebResult {
+    let old = crate::mail::load(&st.db)?;
+    let smtp = Smtp {
+        host: f.smtp_host.trim().into(),
+        port: f.smtp_port,
+        security: f.smtp_security,
+        user: f.smtp_user.trim().into(),
+        // empty field = keep the password unchanged
+        password: if f.smtp_password.is_empty() { old.password } else { f.smtp_password },
+        from: f.smtp_from.trim().into(),
+        to: f.smtp_to.trim().into(),
+    };
+    crate::mail::save(&st.db, &smtp)?;
+    st.db.bump_all_paired()?; // agents get the SMTP settings for the mail fallback
+    st.poke.notify_one();
+    st.db.set_setting("alert_unreachable_hours", &f.unreachable_hours.max(1).to_string())?;
+    st.db.set_setting("agent_fallback_minutes", &f.fallback_minutes.max(1).to_string())?;
+    Ok(back("/settings", Some("Settings saved"), None))
+}
+
+async fn settings_test_mail(AxState(st): AxState<State>) -> WebResult {
+    let smtp = crate::mail::load(&st.db)?;
+    Ok(match crate::mail::send(&smtp, "[Skytender] Test message", "Email delivery from the Skytender server works.").await {
+        Ok(()) => back("/settings", Some(&format!("Test email sent to {}", smtp.to)), None),
+        Err(e) => back("/settings", None, Some(&format!("Test email failed: {e:#}"))),
+    })
+}
+
+// ------------------------------------------------------------------ Maintenance, snapshots, restore
+
+async fn maintenance_run(
+    AxState(st): AxState<State>,
+    Path((id, target, kind)): Path<(String, String, String)>,
+) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let (class, msg) = match agents::run_maintenance(&st, &n, &target, &kind).await {
+        Ok(m) => ("ok", m),
+        Err(e) => ("err", format!("{e:#}")),
+    };
+    st.poke.notify_one();
+    let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
+    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+}
+
+struct SnapView {
+    id: String,
+    short_id: String,
+    time: String,
+    plan: String,
+    paths: Vec<String>,
+    size: String,
+    files: String,
+}
+
+#[derive(Template)]
+#[template(path = "snapshots.html")]
+struct SnapshotsTpl {
+    nav: &'static str,
+    node_id: String,
+    node_name: String,
+    target: String,
+    err: String,
+    snaps: Vec<SnapView>,
+}
+
+async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let (snaps, err) = match agents::snapshots(&st, &n, &target).await {
+        Ok(s) => (s, String::new()),
+        Err(e) => (vec![], format!("Couldn't fetch snapshots: {e:#}")),
+    };
+    let snaps = snaps
+        .into_iter()
+        .map(|s| SnapView {
+            plan: s.plan().unwrap_or("–").to_string(),
+            time: s.time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
+            size: s.summary.as_ref().map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_else(|| "–".into()),
+            files: s.summary.as_ref().map(|x| x.total_files_processed.to_string()).unwrap_or_else(|| "–".into()),
+            id: s.id,
+            short_id: s.short_id,
+            paths: s.paths,
+        })
+        .collect();
+    html(SnapshotsTpl { nav: "dashboard", node_id: id, node_name: n.display_name().to_string(), target, err, snaps })
+}
+
+struct EntryView {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size: String,
+    mtime: String,
+}
+
+#[derive(Template)]
+#[template(path = "browse.html")]
+struct BrowseTpl {
+    nav: &'static str,
+    node_id: String,
+    node_name: String,
+    target: String,
+    snap: String,
+    path: String,
+    parent: String,
+    crumbs: Vec<(String, String)>,
+    entries: Vec<EntryView>,
+    err: String,
+    restore_dir: String,
+    modes: Vec<(&'static str, &'static str)>,
+    flash: Flash,
+}
+
+#[derive(Deserialize)]
+struct BrowseQuery {
+    path: Option<String>,
+}
+
+fn parent_of(path: &str) -> String {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => p[..i].to_string(),
+    }
+}
+
+async fn browse_page(
+    AxState(st): AxState<State>,
+    Path((id, target, snap)): Path<(String, String, String)>,
+    Query(q): Query<BrowseQuery>,
+    Query(flash): Query<Flash>,
+) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let path = q.path.filter(|p| p.starts_with('/')).unwrap_or_else(|| "/".into());
+    let (entries, err) = match agents::ls(&st, &n, &target, &snap, &path).await {
+        Ok(e) => (e, String::new()),
+        Err(e) => (vec![], format!("Couldn't read directory: {e:#}")),
+    };
+    let mut crumbs = vec![("/".to_string(), "/".to_string())];
+    let mut acc = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        acc.push('/');
+        acc.push_str(part);
+        crumbs.push((acc.clone(), part.to_string()));
+    }
+    let entries = entries
+        .into_iter()
+        .map(|e| EntryView {
+            is_dir: e.kind == "dir",
+            size: if e.kind == "dir" { String::new() } else { e.size.map(skytender_agent::fmt_bytes).unwrap_or_default() },
+            mtime: e.mtime.map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(),
+            name: e.name,
+            path: e.path,
+        })
+        .collect();
+    // The agent creates <date>-<snapshot> below it (agent.restore_dir, default /var/tmp/skytender-restore)
+    let restore_dir = "agent.restore_dir, default /var/tmp/skytender-restore".to_string();
+    html(BrowseTpl {
+        nav: "dashboard",
+        node_id: id,
+        node_name: n.display_name().to_string(),
+        target,
+        snap,
+        parent: parent_of(&path),
+        path,
+        crumbs,
+        entries,
+        err,
+        restore_dir,
+        modes: OVERWRITE_MODES
+            .iter()
+            .map(|m| {
+                (*m, match *m {
+                    "never" => "never overwrite (recommended)",
+                    "if-newer" => "overwrite if the snapshot is newer",
+                    "if-changed" => "overwrite if changed",
+                    _ => "always overwrite",
+                })
+            })
+            .collect(),
+        flash,
+    })
+}
+
+async fn restore_submit(
+    AxState(st): AxState<State>,
+    Path((id, target, snap)): Path<(String, String, String)>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let get = |k: &str| fields.iter().find(|(a, _)| a == k).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    let include: Vec<String> = fields.iter().filter(|(k, _)| k == "sel").map(|(_, v)| v.clone()).collect();
+    let back_to = format!("/nodes/{id}/targets/{}/snapshots/{snap}?path={}", enc(&target), enc(&get("path")));
+    if include.is_empty() {
+        return Ok(back(&back_to, None, Some("Nothing selected")));
+    }
+    let destination = if get("dest_mode") == "custom" {
+        let d = get("dest");
+        if !d.starts_with('/') {
+            return Ok(back(&back_to, None, Some("Custom destination path must be absolute")));
+        }
+        Some(d)
+    } else {
+        None
+    };
+    let req = RestoreRequest { target, snapshot: snap, include, destination, overwrite: get("overwrite") };
+    let path = format!("/nodes/{id}");
+    Ok(match agents::restore(&st, &n, &req).await {
+        Ok(m) => {
+            st.poke.notify_one();
+            back(&path, Some(&m), None)
+        }
+        Err(e) => back(&path, None, Some(&format!("Restore not started: {e:#}"))),
+    })
+}
+
+// ------------------------------------------------------------------ Role, bundle, emergency kit
+
+async fn banner(AxState(st): AxState<State>) -> Response {
+    let role = st.role();
+    let html_text = match role.mode {
+        crate::role::Mode::Active => String::new(),
+        crate::role::Mode::Standby => format!(
+            r#"<div class="banner standby">Standby – replicating from <code>{}</code>, read-only. If the active server fails: <a href="/settings">Settings → Promote</a>.</div>"#,
+            askama::filters::escape(role.replica_source.unwrap_or_default(), askama::filters::Html).map(|m| m.to_string()).unwrap_or_default()
+        ),
+        crate::role::Mode::Fenced => format!(
+            r#"<div class="banner fenced">Fenced – another server is active (epoch {}). This server no longer makes any changes. <a href="/settings">Details</a></div>"#,
+            role.fenced_by_epoch.unwrap_or_default()
+        ),
+    };
+    Html(html_text).into_response()
+}
+
+async fn settings_promote(AxState(st): AxState<State>) -> WebResult {
+    Ok(match crate::replica::promote(&st).await {
+        Ok(epoch) => back("/settings", Some(&format!("This server is now active (epoch {epoch}). The agents will follow on their next poll.")), None),
+        Err(e) => back("/settings", None, Some(&format!("Promotion failed: {e:#}"))),
+    })
+}
+
+#[derive(Deserialize)]
+struct SecretForm {
+    passphrase: String,
+    passphrase2: String,
+    include_db: Option<String>,
+}
+
+fn download(name: &str, bytes: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+async fn settings_bundle(AxState(st): AxState<State>, Form(f): Form<SecretForm>) -> WebResult {
+    if f.passphrase != f.passphrase2 {
+        return Ok(back("/settings", None, Some("Passphrases don't match")));
+    }
+    let fleet = st.fleet();
+    Ok(match crate::bundle::export(&st.data, &st.db, &fleet, &f.passphrase, f.include_db.as_deref() == Some("1")) {
+        Ok(b) => {
+            tracing::warn!("fleet bundle exported via the web UI");
+            download(&format!("skytender-fleet-{}-{}.stbundle", fleet.fingerprint(), Local::now().format("%Y%m%d")), b)
+        }
+        Err(e) => back("/settings", None, Some(&format!("Export failed: {e:#}"))),
+    })
+}
+
+async fn settings_kit(AxState(st): AxState<State>, Form(f): Form<SecretForm>) -> WebResult {
+    if f.passphrase != f.passphrase2 {
+        return Ok(back("/settings", None, Some("Passphrases don't match")));
+    }
+    Ok(match crate::kit::export(&st, &f.passphrase) {
+        Ok(b) => {
+            tracing::warn!("emergency kit exported via the web UI");
+            download(&format!("skytender-emergency-kit-{}.stkit", Local::now().format("%Y%m%d")), b)
+        }
+        Err(e) => back("/settings", None, Some(&format!("Emergency kit failed: {e:#}"))),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str) -> SimpleNode {
+        SimpleNode {
+            id: id.into(),
+            name: id.into(),
+            os: "macos".into(),
+            addr: "192.0.2.2".into(),
+            seen: "1 min ago".into(),
+            fleet: "00f382f1aba50257".into(),
+        }
+    }
+
+    #[test]
+    fn pending_and_foreign_nodes_can_be_forgotten() {
+        let html = DashboardBody { alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
+            .render()
+            .unwrap();
+        assert!(html.contains(r#"action="/nodes/p1/forget""#));
+        assert!(html.contains(r#"action="/nodes/f1/forget""#));
+        assert_eq!(html.matches(">Forget</button>").count(), 2);
+    }
+}

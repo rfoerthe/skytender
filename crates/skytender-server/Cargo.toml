@@ -1,0 +1,35 @@
+[package]
+name = "skytender-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Skytender management server: discovery, pairing, config push, web UI, alerts"
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+askama.workspace = true
+axum.workspace = true
+skytender-agent.workspace = true
+skytender-pki.workspace = true
+skytender-proto.workspace = true
+chrono.workspace = true
+croner.workspace = true
+hex.workspace = true
+hostname.workspace = true
+http.workspace = true
+humantime.workspace = true
+if-addrs.workspace = true
+lettre.workspace = true
+ring.workspace = true
+rusqlite.workspace = true
+rust-embed.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Skytender – before removal (do nothing on upgrade; configuration and repo passwords are kept)
+set -e
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now skytender-agent.service skytender-server.service || true
+fi
+exit 0

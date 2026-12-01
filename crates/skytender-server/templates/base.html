@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Skytender{% endblock %}</title>
+<link rel="stylesheet" href="{{ crate::web::asset_url("app.css")|safe }}">
+<script src="{{ crate::web::asset_url("htmx.min.js")|safe }}" defer></script>
+<script src="{{ crate::web::asset_url("app.js")|safe }}" defer></script>
+</head>
+<body>
+{% if !nav.is_empty() %}
+<header class="top">
+  <a class="brand" href="/">Skytender</a>
+  <nav>
+    <a href="/" class="{% if nav == "dashboard" %}active{% endif %}">Dashboard</a>
+    <a href="/targets" class="{% if nav == "targets" %}active{% endif %}">Targets</a>
+    <a href="/settings" class="{% if nav == "settings" %}active{% endif %}">Settings</a>
+  </nav>
+  <form method="post" action="/logout" class="logout"><button class="link">Log out</button></form>
+</header>
+{% endif %}
+<main>
+{% if !nav.is_empty() %}<div hx-get="/p/banner" hx-trigger="load, every 30s" hx-swap="innerHTML"></div>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

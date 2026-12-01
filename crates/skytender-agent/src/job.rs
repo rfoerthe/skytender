@@ -1,0 +1,648 @@
+//! A single job: backup (creating the password/repo when needed), maintenance
+//! (`forget`+`prune`, `check`, `check --read-data-subset`) or restore.
+//! The result is always a `JobRecord`.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, bail};
+use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
+use skytender_proto::config::{Plan, Retention, Source, Target};
+use skytender_proto::event::EventKind;
+use skytender_proto::status::{JobKind, JobRecord, JobStatus, Progress, Trigger};
+use chrono::{DateTime, Local, Utc};
+use tokio::sync::watch;
+
+use crate::platform;
+use crate::restic::{self, BackupOutcome, BackupRequest, InitError, Repo, Tools, exit};
+use crate::store::Store;
+
+#[derive(Clone, Debug)]
+pub struct JobSpec {
+    pub job_id: i64,
+    pub kind: JobKind,
+    /// Plan name or task key (`prune:<target>`, `restore`).
+    pub key: String,
+    /// Backup only.
+    pub plan: Option<Plan>,
+    /// Backup only.
+    pub source: Option<Source>,
+    /// Prune only: retention for each plan that uses this target.
+    pub retention: Vec<(String, Retention)>,
+    /// Restore only.
+    pub restore: Option<RestoreRequest>,
+    pub restore_dir: PathBuf,
+    pub target: Target,
+    pub trigger: Trigger,
+    pub initial: bool,
+    pub started_at: DateTime<Utc>,
+    pub node_id: String,
+    pub node_name: String,
+    pub tools: Tools,
+    pub password_file: PathBuf,
+    /// Never backed up (database, cache, socket).
+    pub state_dir: PathBuf,
+    /// Never backed up (passwords of the other repos).
+    pub secrets_dir: PathBuf,
+}
+
+impl JobSpec {
+    pub fn record(&self, status: JobStatus, error: Option<String>) -> JobRecord {
+        JobRecord {
+            id: self.job_id,
+            kind: self.kind,
+            plan: self.key.clone(),
+            target: self.target.name.clone(),
+            trigger: self.trigger,
+            initial: self.initial,
+            started_at: self.started_at,
+            finished_at: Some(Utc::now()),
+            status,
+            exit_code: None,
+            snapshot_id: None,
+            files_new: None,
+            files_changed: None,
+            data_added: None,
+            data_added_packed: None,
+            bytes_processed: None,
+            duration_secs: Some((Utc::now() - self.started_at).as_seconds_f64()),
+            retries: 0,
+            file_errors: 0,
+            error,
+            detail: None,
+        }
+    }
+
+    fn repo(&self) -> Repo {
+        Repo {
+            repository: self.target.repository(&self.node_id),
+            password_file: self.password_file.clone(),
+            connections: self.target.connections,
+        }
+    }
+}
+
+/// macOS: even root can only read protected folders (Photos library, Mail, Safari …) with Full Disk Access.
+const MACOS_FDA_HINT: &str = "macOS denied access: allow /usr/local/bin/skytender under System Settings → Privacy & Security → \
+    Full Disk Access, then run `sudo launchctl kickstart -k system/de.skytender.agent`";
+
+pub type SharedProgress = Arc<Mutex<Option<Progress>>>;
+
+pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress, cancel: watch::Receiver<bool>) -> JobRecord {
+    // If the remote is missing, restic fails with a hard-to-read rclone message, so report it clearly up front.
+    // `:backend` (e.g. `:local`) needs no entry in rclone.conf.
+    let rc = spec.tools.rclone_config.as_deref();
+    if !spec.target.remote.starts_with(':')
+        && let Some(remotes) = restic::try_list_remotes(&spec.tools.rclone, rc).await
+        && !remotes.iter().any(|r| r == &spec.target.remote)
+    {
+        return spec.record(JobStatus::Failed, Some(restic::missing_remote_message(&spec.target.remote, rc)));
+    }
+    if let Some(msg) = crate::config::expired_central_token(rc, &spec.target.remote) {
+        return spec.record(JobStatus::Failed, Some(msg));
+    }
+    let r = match spec.kind {
+        JobKind::Backup => run_backup(&spec, &store, progress, cancel).await,
+        JobKind::Prune => run_prune(&spec, cancel).await,
+        JobKind::Check | JobKind::Verify => run_check(&spec, cancel).await,
+        JobKind::Restore => run_restore(&spec, progress, cancel).await,
+    };
+    match r {
+        Ok(rec) => rec,
+        Err(e) => spec.record(JobStatus::Failed, Some(format!("{e:#}"))),
+    }
+}
+
+async fn run_backup(
+    spec: &JobSpec,
+    store: &Store,
+    progress: SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<JobRecord> {
+    let repo = spec.repo();
+    let plan = spec.plan.as_ref().context("backup without a plan")?;
+    let source = spec.source.as_ref().context("backup without a source")?;
+
+    // 1. New target: generate a password and create the repo.
+    let mut initialized = false;
+    if !spec.password_file.exists() {
+        restic::generate_password_file(&spec.password_file)?;
+        match spec.tools.init(&repo).await {
+            Ok(()) => {
+                initialized = true;
+                tracing::warn!(
+                    target = %spec.target.name,
+                    path = %spec.password_file.display(),
+                    "New repo password generated – make sure to back it up (emergency kit)!"
+                );
+                let _ = store.push_event(EventKind::PasswordGenerated {
+                    target: spec.target.name.clone(),
+                    path: spec.password_file.display().to_string(),
+                });
+                let _ = store.push_event(EventKind::RepoInitialized {
+                    target: spec.target.name.clone(),
+                    repository: repo.repository.clone(),
+                });
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&spec.password_file);
+                let msg = match e {
+                    InitError::RepoExists => format!(
+                        "A repo already exists at {}, but the password file {} is missing. \
+                         Put the password from the emergency kit there.",
+                        repo.repository,
+                        spec.password_file.display()
+                    ),
+                    other => other.to_string(),
+                };
+                return Ok(spec.record(JobStatus::Failed, Some(msg)));
+            }
+        }
+    }
+
+    // 2. Write the exclude file.
+    let tmp_dir = spec.state_dir.join("tmp");
+    restic::create_private_dir(&tmp_dir)?;
+    let exclude_file = tmp_dir.join(format!("job-{}.exclude", spec.job_id));
+    write_excludes(spec, source, &exclude_file)?;
+    let _cleanup = RemoveOnDrop(exclude_file.clone());
+
+    // 3. Bandwidth: the first rule whose window matches right now.
+    let now_local = Local::now().time();
+    let bw = plan.bandwidth.iter().find(|r| r.window.is_none_or(|w| w.contains(now_local)));
+
+    let mut tags = vec!["skytender".to_string(), format!("plan:{}", plan.name)];
+    tags.extend(plan.tags.iter().cloned());
+    let req = BackupRequest {
+        paths: source.paths.clone(),
+        exclude_file: Some(exclude_file.clone()),
+        exclude_caches: source.exclude_caches,
+        one_file_system: source.one_file_system,
+        host: spec.node_name.clone(),
+        tags,
+        limit_upload_kib: bw.and_then(|r| r.upload_kib),
+        limit_download_kib: bw.and_then(|r| r.download_kib),
+        keep_awake: true,
+    };
+
+    // 4. Backup; on "repo missing" create it once, on "locked" unlock it once.
+    let mut unlocked = false;
+    let outcome = loop {
+        let p = progress.clone();
+        let out = spec
+            .tools
+            .backup(&repo, &req, move |prog| *p.lock().unwrap_or_else(|e| e.into_inner()) = Some(prog), cancel.clone())
+            .await?;
+        match out.exit_code {
+            Some(exit::REPO_MISSING) if !initialized && !out.cancelled => {
+                tracing::info!(repo = %repo.repository, "Repo does not exist – creating it");
+                spec.tools.init(&repo).await?;
+                let _ = store.push_event(EventKind::RepoInitialized {
+                    target: spec.target.name.clone(),
+                    repository: repo.repository.clone(),
+                });
+                initialized = true;
+            }
+            Some(exit::LOCKED) if !unlocked && !out.cancelled => {
+                tracing::warn!(repo = %repo.repository, "Repo locked – removing stale locks");
+                spec.tools.unlock(&repo).await?;
+                unlocked = true;
+            }
+            _ => break out,
+        }
+    };
+    Ok(to_record(spec, &outcome))
+}
+
+/// restic with a single `unlock` on a stale lock (exit 11).
+async fn run_unlocking<F>(
+    spec: &JobSpec,
+    repo: &Repo,
+    args: &[String],
+    keep_awake: bool,
+    mut on_json: F,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<restic::JsonRun>
+where
+    F: FnMut(&serde_json::Value) + Send,
+{
+    let mut unlocked = false;
+    loop {
+        let run = spec.tools.run_json(repo, args, keep_awake, &mut on_json, cancel.clone()).await?;
+        if run.exit_code == Some(exit::LOCKED) && !unlocked && !run.cancelled {
+            tracing::warn!(repo = %repo.repository, "Repo locked – removing stale locks");
+            spec.tools.unlock(repo).await?;
+            unlocked = true;
+            continue;
+        }
+        return Ok(run);
+    }
+}
+
+/// Status and error text of a maintenance/restore run.
+fn outcome(run: &restic::JsonRun) -> (JobStatus, Option<String>) {
+    match run.exit_code {
+        _ if run.cancelled => (JobStatus::Interrupted, Some("interrupted".into())),
+        None | Some(exit::INTERRUPTED) => (JobStatus::Interrupted, Some("interrupted".into())),
+        Some(exit::OK) => (JobStatus::Success, None),
+        Some(code) => (
+            JobStatus::Failed,
+            Some(format!("restic exit {code} ({}): {}", exit::describe(code), run.error_text()).trim_end_matches(": ").to_string()),
+        ),
+    }
+}
+
+fn u(v: &serde_json::Value, path: &[&str]) -> u64 {
+    path.iter().try_fold(v, |acc, k| acc.get(k)).and_then(|x| x.as_u64()).unwrap_or(0)
+}
+
+/// `forget` for each plan with its retention, then a single `prune`.
+async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+    let repo = spec.repo();
+    let mut removed = 0usize;
+    let mut kept_all = Vec::new();
+    for (plan, r) in &spec.retention {
+        if r.daily + r.weekly + r.monthly + r.yearly == 0 {
+            kept_all.push(plan.clone()); // no rule → keep everything
+            continue;
+        }
+        let args: Vec<String> = [
+            "forget",
+            "--host",
+            &spec.node_name,
+            "--tag",
+            &format!("plan:{plan}"),
+            "--keep-daily",
+            &r.daily.to_string(),
+            "--keep-weekly",
+            &r.weekly.to_string(),
+            "--keep-monthly",
+            &r.monthly.to_string(),
+            "--keep-yearly",
+            &r.yearly.to_string(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut n = 0;
+        let run = run_unlocking(
+            spec,
+            &repo,
+            &args,
+            false,
+            |v| {
+                if let Some(groups) = v.as_array() {
+                    n += groups.iter().map(|g| g.get("remove").and_then(|r| r.as_array()).map_or(0, |r| r.len())).sum::<usize>();
+                }
+            },
+            cancel.clone(),
+        )
+        .await?;
+        if run.exit_code == Some(exit::REPO_MISSING) {
+            let mut rec = spec.record(JobStatus::Success, None);
+            rec.detail = Some("skipped – repo does not exist yet".into());
+            return Ok(rec);
+        }
+        let (status, err) = outcome(&run);
+        if status != JobStatus::Success {
+            let mut rec = spec.record(status, err.map(|e| format!("forget {plan}: {e}")));
+            rec.exit_code = run.exit_code;
+            return Ok(rec);
+        }
+        removed += n;
+    }
+    let run = run_unlocking(spec, &repo, &["prune".to_string()], false, |_| {}, cancel).await?;
+    let (status, err) = outcome(&run);
+    let mut rec = spec.record(status, err.map(|e| format!("prune: {e}")));
+    rec.exit_code = run.exit_code;
+    let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
+    let mut detail = format!("{removed} snapshot(s) removed, {} freed", crate::fmt_bytes(freed));
+    if !kept_all.is_empty() {
+        detail.push_str(&format!(" (no retention rule: {})", kept_all.join(", ")));
+    }
+    rec.detail = Some(detail);
+    rec.bytes_processed = Some(freed);
+    Ok(rec)
+}
+
+/// `check` or `check --read-data-subset`.
+async fn run_check(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+    let repo = spec.repo();
+    let mut args = vec!["check".to_string()];
+    let subset = spec.target.maintenance.verify_subset.trim().to_string();
+    if spec.kind == JobKind::Verify {
+        args.push(format!("--read-data-subset={subset}"));
+    }
+    let run = run_unlocking(spec, &repo, &args, spec.kind == JobKind::Verify, |_| {}, cancel).await?;
+    if run.exit_code == Some(exit::REPO_MISSING) {
+        let mut rec = spec.record(JobStatus::Success, None);
+        rec.detail = Some("skipped – repo does not exist yet".into());
+        return Ok(rec);
+    }
+    let errors = run.summary.as_ref().map(|s| u(s, &["num_errors"])).unwrap_or(0);
+    let broken = run
+        .summary
+        .as_ref()
+        .and_then(|s| s.get("broken_packs"))
+        .and_then(|b| b.as_array())
+        .map_or(0, |b| b.len());
+    let repair = run.summary.as_ref().and_then(|s| s.get("suggest_repair_index")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let (mut status, mut err) = outcome(&run);
+    if status == JobStatus::Success && errors > 0 {
+        status = JobStatus::Failed;
+        err = Some(format!("{errors} error(s) found"));
+    }
+    if repair {
+        err = Some(format!("{} – restic recommends `repair index`", err.unwrap_or_default()));
+    }
+    let mut rec = spec.record(status, err);
+    rec.exit_code = run.exit_code;
+    rec.detail = Some(match (spec.kind, status) {
+        (JobKind::Verify, JobStatus::Success) => format!("Read a {subset} sample: no errors"),
+        (_, JobStatus::Success) => "Repo structure OK".into(),
+        _ if broken > 0 => format!("{errors} error(s), {broken} damaged pack file(s)"),
+        _ => format!("{errors} error(s)"),
+    });
+    Ok(rec)
+}
+
+/// Default destination folder for a restore.
+pub fn default_restore_dest(restore_dir: &std::path::Path, snapshot: &str) -> PathBuf {
+    let short: String = snapshot.chars().take(8).collect();
+    restore_dir.join(format!("{}-{short}", Local::now().format("%Y%m%d-%H%M%S")))
+}
+
+/// Restore on the node.
+async fn run_restore(spec: &JobSpec, progress: SharedProgress, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+    let req = spec.restore.as_ref().context("restore without a request")?;
+    let repo = spec.repo();
+    if !OVERWRITE_MODES.contains(&req.overwrite.as_str()) {
+        bail!("unknown overwrite mode '{}'", req.overwrite);
+    }
+    if req.include.is_empty() {
+        bail!("nothing selected");
+    }
+    for p in &req.include {
+        if !p.starts_with('/') || p.split('/').any(|c| c == "..") {
+            bail!("invalid path in snapshot: {p}");
+        }
+    }
+    let dest = match req.destination.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => default_restore_dest(&spec.restore_dir, &req.snapshot),
+    };
+    if !dest.is_absolute() {
+        bail!("destination path must be absolute: {}", dest.display());
+    }
+    if !dest.exists() {
+        restic::create_private_dir(&dest)?;
+    }
+    let mut args = vec![
+        "restore".to_string(),
+        req.snapshot.clone(),
+        "--target".into(),
+        dest.display().to_string(),
+        "--overwrite".into(),
+        req.overwrite.clone(),
+    ];
+    if !req.include.iter().any(|p| p == "/") {
+        for p in &req.include {
+            args.push("--include".into());
+            args.push(p.clone());
+        }
+    }
+    tracing::info!(snapshot = %req.snapshot, dest = %dest.display(), include = ?req.include, "Restore starting");
+    let run = run_unlocking(
+        spec,
+        &repo,
+        &args,
+        true,
+        |v| {
+            if v.get("message_type").and_then(|m| m.as_str()) == Some("status") {
+                *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress {
+                    percent_done: v.get("percent_done").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                    bytes_done: u(v, &["bytes_restored"]),
+                    total_bytes: u(v, &["total_bytes"]),
+                    files_done: u(v, &["files_restored"]),
+                    total_files: u(v, &["total_files"]),
+                    seconds_elapsed: u(v, &["seconds_elapsed"]),
+                    seconds_remaining: v.get("seconds_remaining").and_then(|x| x.as_u64()),
+                    current_files: vec![],
+                });
+            }
+        },
+        cancel,
+    )
+    .await?;
+    let (status, err) = outcome(&run);
+    let mut rec = spec.record(status, err);
+    rec.exit_code = run.exit_code;
+    rec.snapshot_id = Some(req.snapshot.clone());
+    let (files, bytes) = run.summary.as_ref().map(|s| (u(s, &["total_files"]), u(s, &["bytes_restored"]))).unwrap_or((0, 0));
+    rec.files_new = Some(files);
+    rec.bytes_processed = Some(bytes);
+    rec.detail = Some(format!("{files} file(s), {} → {}", crate::fmt_bytes(bytes), dest.display()));
+    Ok(rec)
+}
+
+fn to_record(spec: &JobSpec, out: &BackupOutcome) -> JobRecord {
+    let status = match out.exit_code {
+        _ if out.cancelled => JobStatus::Interrupted,
+        None | Some(exit::INTERRUPTED) => JobStatus::Interrupted,
+        Some(exit::OK) => JobStatus::Success,
+        Some(exit::INCOMPLETE) => JobStatus::Warning,
+        Some(_) => JobStatus::Failed,
+    };
+    let error = match status {
+        JobStatus::Success => None,
+        JobStatus::Warning => {
+            let mut samples: Vec<&str> = Vec::new();
+            for e in &out.error_samples {
+                if !samples.contains(&e.as_str()) {
+                    samples.push(e);
+                }
+            }
+            let mut msg = format!(
+                "{} file(s) unreadable: {}",
+                out.file_errors,
+                samples.iter().take(3).copied().collect::<Vec<_>>().join("; ")
+            );
+            if cfg!(target_os = "macos") && samples.iter().any(|e| e.contains("operation not permitted")) {
+                msg.push_str(&format!(" – {}", MACOS_FDA_HINT));
+            }
+            Some(msg)
+        }
+        JobStatus::Interrupted => Some(if spec.initial {
+            "Initial backup interrupted – will resume on the next run".into()
+        } else {
+            "interrupted".into()
+        }),
+        _ => {
+            let code = out.exit_code.unwrap_or(-1);
+            let detail = out.error_text().unwrap_or_default();
+            Some(format!("restic exit {code} ({}): {detail}", exit::describe(code)).trim_end_matches(": ").to_string())
+        }
+    };
+    let mut rec = spec.record(status, error);
+    rec.exit_code = out.exit_code;
+    rec.retries = out.retries;
+    rec.file_errors = out.file_errors;
+    if let Some(s) = &out.summary {
+        rec.snapshot_id = s.snapshot_id.clone();
+        rec.files_new = Some(s.files_new);
+        rec.files_changed = Some(s.files_changed);
+        rec.data_added = Some(s.data_added);
+        rec.data_added_packed = s.data_added_packed;
+        rec.bytes_processed = Some(s.total_bytes_processed);
+        if s.total_duration > 0.0 {
+            rec.duration_secs = Some(s.total_duration);
+        }
+    }
+    rec
+}
+
+fn write_excludes(spec: &JobSpec, source: &Source, path: &std::path::Path) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    writeln!(f, "# generated by Skytender for {}", spec.key)?;
+    writeln!(f, "{}", spec.state_dir.display())?;
+    writeln!(f, "{}", spec.secrets_dir.display())?;
+    if source.default_excludes {
+        for e in platform::default_excludes() {
+            if shadows_source(e, &source.paths) {
+                writeln!(f, "# {e} skipped: contains an explicitly selected source")?;
+                continue;
+            }
+            writeln!(f, "{e}")?;
+        }
+    }
+    for e in &source.excludes {
+        writeln!(f, "{e}")?;
+    }
+    Ok(())
+}
+
+/// Would a default exclude (without wildcards) swallow an explicitly selected source
+/// entirely? Example: exclude `/var/tmp`, source `/var/tmp/project`.
+fn shadows_source(exclude: &str, paths: &[String]) -> bool {
+    if exclude.contains(['*', '?', '[']) {
+        return false;
+    }
+    let ex = exclude.trim_end_matches('/');
+    paths.iter().any(|p| {
+        let p = p.trim_end_matches('/');
+        p == ex || p.starts_with(&format!("{ex}/"))
+    })
+}
+
+struct RemoveOnDrop(PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::restic::Summary;
+
+    fn spec(initial: bool) -> JobSpec {
+        JobSpec {
+            job_id: 1,
+            kind: JobKind::Backup,
+            key: "p".into(),
+            plan: Some(
+                toml::from_str(r#"name = "p"
+source = "s"
+target = "t"
+schedule = { every = "1h" }"#)
+                .unwrap(),
+            ),
+            source: Some(
+                toml::from_str(r#"name = "s"
+paths = ["/x"]"#)
+                .unwrap(),
+            ),
+            retention: vec![],
+            restore: None,
+            restore_dir: "/tmp".into(),
+            target: toml::from_str(r#"name = "t"
+remote = "r""#)
+            .unwrap(),
+            trigger: Trigger::Schedule,
+            initial,
+            started_at: Utc::now(),
+            node_id: "n".into(),
+            node_name: "host".into(),
+            tools: Tools {
+                restic: "/bin/false".into(),
+                rclone: "/bin/false".into(),
+                rclone_config: None,
+                cache_dir: "/tmp".into(),
+            },
+            password_file: "/nonexistent".into(),
+            state_dir: "/var/lib/skytender".into(),
+            secrets_dir: "/etc/skytender/secrets".into(),
+        }
+    }
+
+    #[test]
+    fn warning_dedups_samples_and_hints_fda() {
+        let e = "/Users/x/Music/Music: open /Users/x/Music/Music: operation not permitted".to_string();
+        let warn = BackupOutcome { exit_code: Some(3), file_errors: 2, error_samples: vec![e.clone(), e.clone()], ..Default::default() };
+        let msg = to_record(&spec(false), &warn).error.unwrap();
+        assert_eq!(msg.matches("operation not permitted").count(), 1);
+        assert_eq!(msg.contains("Full Disk Access"), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn exit_code_mapping() {
+        let ok = BackupOutcome {
+            exit_code: Some(0),
+            summary: Some(Summary { snapshot_id: Some("abc".into()), files_new: 2, total_duration: 3.0, ..Default::default() }),
+            ..Default::default()
+        };
+        let r = to_record(&spec(false), &ok);
+        assert_eq!((r.status, r.snapshot_id.as_deref(), r.duration_secs), (JobStatus::Success, Some("abc"), Some(3.0)));
+
+        let warn = BackupOutcome { exit_code: Some(3), file_errors: 2, error_samples: vec!["/a: denied".into()], ..Default::default() };
+        let r = to_record(&spec(false), &warn);
+        assert_eq!(r.status, JobStatus::Warning);
+        assert!(r.error.unwrap().starts_with("2 file(s)"));
+
+        let cancelled = BackupOutcome { exit_code: Some(1), cancelled: true, ..Default::default() };
+        let r = to_record(&spec(true), &cancelled);
+        assert_eq!(r.status, JobStatus::Interrupted);
+        assert!(r.error.unwrap().contains("resume"));
+
+        let pw = BackupOutcome { exit_code: Some(12), stderr_tail: vec!["Fatal: wrong password or no key found".into()], ..Default::default() };
+        let r = to_record(&spec(false), &pw);
+        assert_eq!(r.status, JobStatus::Failed);
+        assert!(r.error.unwrap().contains("wrong repo password"));
+    }
+
+    #[test]
+    fn default_exclude_never_hides_explicit_source() {
+        let paths = vec!["/var/tmp/project".to_string(), "/home/me".to_string()];
+        assert!(shadows_source("/var/tmp", &paths));
+        assert!(shadows_source("/var/tmp/", &paths));
+        assert!(!shadows_source("/var/tm", &paths), "whole path components only");
+        assert!(!shadows_source("/home/*/.cache", &paths), "patterns stay active");
+        assert!(!shadows_source("/proc", &paths));
+    }
+
+    #[test]
+    fn excludes_contain_state_and_secrets() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("ex");
+        let s = spec(false);
+        let mut src = s.source.clone().unwrap();
+        src.excludes = vec!["**/node_modules".into()];
+        write_excludes(&s, &src, &p).unwrap();
+        let text = std::fs::read_to_string(p).unwrap();
+        for needle in ["/var/lib/skytender", "/etc/skytender/secrets", "**/node_modules", platform::default_excludes()[0]] {
+            assert!(text.contains(needle), "{needle}");
+        }
+    }
+}

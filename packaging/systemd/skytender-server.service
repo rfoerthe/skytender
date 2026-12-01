@@ -1,0 +1,29 @@
+[Unit]
+Description=Skytender management server (web UI, discovery, alerts)
+Documentation=file:///usr/share/doc/skytender/README.md
+After=network-online.target
+Wants=network-online.target
+# Only start after `sudo -u skytender skytender server init` or `import-bundle`
+ConditionPathExists=/var/lib/skytender-server/fleet/ca.pem
+
+[Service]
+Type=simple
+User=skytender
+Group=skytender
+Environment=SKYTENDER_SERVER_DATA=/var/lib/skytender-server
+ExecStart=/usr/bin/skytender server run --listen 0.0.0.0:8443 --api-listen 0.0.0.0:8444
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/skytender-server
+
+[Install]
+WantedBy=multi-user.target

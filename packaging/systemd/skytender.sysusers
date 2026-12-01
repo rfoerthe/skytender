@@ -1,0 +1,2 @@
+# System user for the Skytender server (the agent runs as root)
+u skytender - "Skytender management server" /var/lib/skytender-server

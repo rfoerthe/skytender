@@ -1,0 +1,16 @@
+# Build output
+/target/
+/dist/
+/spike/cbspike/target/
+
+# Throwaway test PKI from phase 0 (contains private keys; cbspike can regenerate it)
+/spike/pki/
+
+# Local test runs
+/tests/manual/sleepwake-run/
+
+# macOS
+.DS_Store
+
+# IDE (RustRover/IntelliJ)
+/.idea/

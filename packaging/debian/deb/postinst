@@ -1,0 +1,60 @@
+#!/bin/sh
+# Skytender – after install/upgrade
+set -e
+[ "$1" = "configure" ] || exit 0
+if command -v systemd-sysusers >/dev/null 2>&1; then
+    systemd-sysusers skytender.conf
+elif ! getent passwd skytender >/dev/null; then
+    # Since Debian 13 adduser is no longer part of the base system, useradd (passwd) still is.
+    if command -v adduser >/dev/null 2>&1; then
+        adduser --system --group --home /var/lib/skytender-server --no-create-home skytender
+    else
+        useradd --system --user-group --home-dir /var/lib/skytender-server --no-create-home \
+            --shell /usr/sbin/nologin skytender
+    fi
+fi
+# Former name cbackup: stop its services and move configuration and data to the new paths
+migrated=
+if [ -d /etc/cbackup ] || [ -d /var/lib/cbackup ] || [ -d /var/lib/cbackup-server ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now cbackup-agent.service cbackup-server.service >/dev/null 2>&1 || true
+    fi
+    /usr/bin/skytender migrate-legacy
+    [ -d /var/lib/skytender-server ] && chown -R skytender:skytender /var/lib/skytender-server
+    migrated=1
+fi
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+    systemd-tmpfiles --create skytender.conf
+else
+    install -d -m 0700 -o skytender -g skytender /var/lib/skytender-server
+    install -d -m 0755 /etc/skytender
+fi
+# Set up the agent (node ID) if there is no configuration yet
+if [ ! -f /etc/skytender/agent.toml ]; then
+    /usr/bin/skytender agent init >/dev/null
+    echo "skytender: agent set up (/etc/skytender/agent.toml)."
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "$2" ]; then
+        # Upgrade: restart running services
+        systemctl try-restart skytender-agent.service skytender-server.service || true
+    elif [ -n "$migrated" ]; then
+        systemctl enable --now skytender-agent.service
+        if [ -f /var/lib/skytender-server/fleet/ca.pem ]; then
+            systemctl enable --now skytender-server.service
+        fi
+        echo "skytender: migrated from cbackup; pairing and configuration were kept."
+        echo "skytender: the old system user 'cbackup' is no longer used (remove it with: userdel cbackup)."
+    else
+        systemctl enable --now skytender-agent.service
+        sleep 1
+        code=$(/usr/bin/skytender agent pairing-code 2>/dev/null || true)
+        echo "skytender: agent is running. Pairing code for the server UI: $code"
+    fi
+fi
+# The agent also looks in /usr/local/bin, which is not on dpkg's PATH
+if ! command -v restic >/dev/null 2>&1 && [ ! -x /usr/local/bin/restic ]; then
+    echo "skytender: restic is missing – install the official binary (>= 0.17) from github.com/restic/restic/releases."
+fi
+exit 0

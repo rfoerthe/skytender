@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Plan – Skytender{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> › Plan</p>
+<h1>{% if original.is_empty() %}New plan{% else %}Plan {{ original }}{% endif %}</h1>
+{% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
+{% if sources.is_empty() %}<div class="flash warn">Create a <a href="/nodes/{{ node_id }}/sources/new">source</a> first.</div>{% endif %}
+{% if targets.is_empty() %}<div class="flash warn">Create a <a href="/targets/new">target</a> first.</div>{% endif %}
+<form method="post" class="form" action="/nodes/{{ node_id }}/plans/{% if original.is_empty() %}new{% else %}{{ original }}{% endif %}">
+  <fieldset><legend>What → Where</legend>
+    <label>Name <input name="name" value="{{ f.name }}" required pattern="[^/ ]+" placeholder="home-pcloud"></label>
+    <label>Source <select name="source">{% for s in sources %}<option {% if s.as_str() == f.source.as_str() %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+    <label>Target <select name="target">{% for t in targets %}<option {% if t.as_str() == f.target.as_str() %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+    <label class="check"><input type="checkbox" name="enabled" {% if f.enabled.is_some() %}checked{% endif %}> enabled</label>
+  </fieldset>
+  <fieldset><legend>When</legend>
+    <label class="check"><input type="radio" name="kind" value="cron" {% if f.kind == "cron" %}checked{% endif %}> Fixed time (cron, local time) – for servers and VMs</label>
+    <label>Cron expression <input name="cron" value="{{ f.cron }}" placeholder="0 1 * * *"></label>
+    <label class="check"><input type="radio" name="kind" value="every" {% if f.kind == "every" %}checked{% endif %}> At least every … (opportunistic) – for laptops</label>
+    <label>Interval <input name="every" value="{{ f.every }}" placeholder="24h"></label>
+    <label>Daily window (optional) <input name="window" value="{{ f.window }}" placeholder="08:00-23:00"></label>
+  </fieldset>
+  <fieldset><legend>Conditions (laptops)</legend>
+    <label class="check"><input type="checkbox" name="ac_only" {% if f.ac_only.is_some() %}checked{% endif %}> only on AC power</label>
+    <label>Min. battery level in % (on battery) <input name="min_battery" value="{{ f.min_battery }}" size="4"></label>
+    <label>Wait after boot/wake <input name="wake_delay" value="{{ f.wake_delay }}" placeholder="10m"></label>
+  </fieldset>
+  <fieldset><legend>Bandwidth</legend>
+    <label>Upload limit in KiB/s (empty = unlimited) <input name="upload_kib" value="{{ f.upload_kib }}" placeholder="12500"></label>
+    <label>only during time window (optional) <input name="bw_window" value="{{ f.bw_window }}" placeholder="08:00-22:00"></label>
+  </fieldset>
+  <fieldset><legend>Retention (applied in phase 3)</legend>
+    <div class="grid four">
+      <label>daily <input type="number" min="0" name="keep_daily" value="{{ f.keep_daily }}"></label>
+      <label>weekly <input type="number" min="0" name="keep_weekly" value="{{ f.keep_weekly }}"></label>
+      <label>monthly <input type="number" min="0" name="keep_monthly" value="{{ f.keep_monthly }}"></label>
+      <label>yearly <input type="number" min="0" name="keep_yearly" value="{{ f.keep_yearly }}"></label>
+    </div>
+  </fieldset>
+  <label>Tags (comma-separated, optional) <input name="tags" value="{{ f.tags }}"></label>
+  <div><button>Save</button> <a href="/nodes/{{ node_id }}">Cancel</a></div>
+</form>
+{% endblock %}

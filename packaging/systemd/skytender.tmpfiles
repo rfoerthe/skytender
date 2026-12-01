@@ -1,0 +1,2 @@
+d /var/lib/skytender-server 0700 skytender skytender -
+d /etc/skytender 0755 root root -

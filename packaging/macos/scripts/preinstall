@@ -1,0 +1,6 @@
+#!/bin/sh
+# Upgrade: stop the running agent before the binary is replaced
+# (de.cbackup.agent: the same agent under its former name)
+launchctl bootout system/de.skytender.agent 2>/dev/null || true
+launchctl bootout system/de.cbackup.agent 2>/dev/null || true
+exit 0

@@ -1,0 +1,17 @@
+[package]
+name = "cbspike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+hostname = "0.4.2"
+if-addrs = "0.15"
+mdns-sd = "0.22.0"
+rcgen = { version = "0.14.10", features = ["x509-parser"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+x509-parser = "0.18.1"

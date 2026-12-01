@@ -1,0 +1,21 @@
+[package]
+name = "skytender"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Skytender: centrally managed restic backups (agent, server, CLI)"
+
+[dependencies]
+anyhow.workspace = true
+skytender-agent.workspace = true
+skytender-proto.workspace = true
+skytender-server.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

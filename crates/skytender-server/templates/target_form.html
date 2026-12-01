@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Target – Skytender{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/targets">Targets</a> › {% if original.is_empty() %}new{% else %}{{ original }}{% endif %}</p>
+<h1>{% if original.is_empty() %}New target{% else %}Target {{ original }}{% endif %}</h1>
+{% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
+<form method="post" class="form" action="/targets/{% if original.is_empty() %}new{% else %}{{ original }}{% endif %}">
+  <label>Name <input name="name" value="{{ f.name }}" required pattern="[^/ ]+" placeholder="pcloud"></label>
+  <label>rclone remote (without colon) <input name="remote" value="{{ f.remote }}" required placeholder="pcloud"></label>
+  <label>Base path in the remote <input name="base_path" value="{{ f.base_path }}" required placeholder="restic"></label>
+  <p class="muted">Each node gets its repo at <code>&lt;remote&gt;:&lt;base path&gt;/&lt;node ID&gt;</code>, e.g. <code>pcloud:restic/9f3c2a71-…</code>. Don't put the node name in the base path.</p>
+  <label>Parallel rclone connections <input type="number" name="connections" min="1" max="64" value="{{ f.connections }}"></label>
+  <p class="muted">Phase 0: 16 connections were fastest for pCloud, Internxt and kDrive. Small VMs are better off with 4–8.</p>
+  <fieldset><legend>Maintenance per node repo (cron, local time; empty = off)</legend>
+    <label>Clean up: <code>forget</code> with each plan's retention, then <code>prune</code> <input name="prune" value="{{ f.prune }}" placeholder="0 5 * * 0"></label>
+    <label>Repo structure check (<code>check</code>) <input name="check" value="{{ f.check }}" placeholder="0 6 * * 3"></label>
+    <label>Data check (<code>check --read-data-subset</code>, downloads data) <input name="verify" value="{{ f.verify }}" placeholder="0 7 1 * *"></label>
+    <label>Data check subset <input name="verify_subset" value="{{ f.verify_subset }}" placeholder="5%" size="6"></label>
+    <p class="muted">Maintenance only runs after the first successful backup and respects the plans' laptop conditions. Missed runs are caught up once.</p>
+  </fieldset>
+  <div><button>Save</button> <a href="/targets">Cancel</a></div>
+</form>
+{% endblock %}

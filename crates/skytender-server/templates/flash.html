@@ -1,0 +1,2 @@
+{% if let Some(m) = flash.msg %}<div class="flash ok">{{ m }}</div>{% endif %}
+{% if let Some(e) = flash.err %}<div class="flash err">{{ e }}</div>{% endif %}
