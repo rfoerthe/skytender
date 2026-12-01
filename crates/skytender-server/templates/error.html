@@ -1,6 +1,11 @@
 {% extends "base.html" %}
-{% block content %}
-<h1>Error</h1>
-<div class="flash err">{{ msg }}</div>
-<p><a href="javascript:history.back()">Back</a> · <a href="/">Dashboard</a></p>
+{% block bare %}
+<div class="login-wrap">
+<div class="login">
+  <div class="brand"><span class="mark"><svg class="i"><use href="#i-cloud"/></svg></span>Skytender</div>
+  <h1>Error</h1>
+  <div class="flash err">{{ msg }}</div>
+  <p><a href="javascript:history.back()">Back</a> · <a href="/">Dashboard</a></p>
+</div>
+</div>
 {% endblock %}

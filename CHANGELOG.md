@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **New web UI design:** The web UI has a sidebar for navigation and calmer tables with status dots, icons and consistent buttons. Dark mode still follows the system setting. The login and error pages are now centered cards.
+- **Dashboard key figures:** Four tiles at the top of the dashboard show the nodes online, healthy plans, data uploaded in the last 24 hours and the oldest last successful backup.
+- **Run history per node:** Each row in the dashboard's node table has a strip of the node's last 14 runs (green ok, amber warning, red failed, blue running). Hovering a cell shows the plan, result and time.
+- **Clearer target maintenance settings:** Each maintenance task (clean up, structure check, data check) has a plain-language description and an example schedule, and the data-check share sits next to its schedule.
+
 ## [0.5.0] - 2026-12-01
 
 ### Summary

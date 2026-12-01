@@ -2,8 +2,13 @@
 {% block title %}{{ node.name }} – Skytender{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="/">Dashboard</a> › {{ node.name }}</p>
-<h1>{{ node.name }} {% if node.online %}<span class="badge ok">online</span>{% else %}<span class="badge warn">offline</span>{% endif %}</h1>
-<p class="muted">{{ node.os }} · Agent {{ version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
+<div class="ph"><div>
+  <h1><span class="node"><span class="os"><svg class="i"><use href="#i-{{ node.icon }}"/></svg></span>{{ node.name }}</span>
+    {% if node.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}</h1>
+  <p class="muted">{{ node.os }} · Agent {{ version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
+</div>
+{% if paired %}<form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary"><svg class="i"><use href="#i-refresh"/></svg>Poll status now</button></form>{% endif %}
+</div>
 {% include "flash.html" %}
 <div id="flash"></div>
 {% if !node.error.is_empty() %}<div class="flash warn">Last poll failed: {{ node.error }}</div>{% endif %}
@@ -23,7 +28,6 @@
 {% else %}
 
 <div class="actions">
-  <form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary">Poll status now</button></form>
   <span class="badge {{ node.sync_class }}">Configuration: {{ node.sync }}</span>
   {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
 </div>
@@ -33,7 +37,7 @@
 </div>
 
 <section>
-  <h2>Sources <a class="button small" href="/nodes/{{ node.id }}/sources/new">+ Source</a></h2>
+  <h2>Sources <a class="button small secondary" href="/nodes/{{ node.id }}/sources/new"><svg class="i"><use href="#i-plus"/></svg>Source</a></h2>
   {% if sources.is_empty() %}<p class="muted">No sources yet.</p>{% else %}
   <table>
     <thead><tr><th>Name</th><th>Paths</th><th>Excludes</th><th>Options</th><th></th></tr></thead>

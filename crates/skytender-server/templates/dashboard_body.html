@@ -2,41 +2,63 @@
   onsubmit="return confirm('Remove node from the list? If the agent keeps announcing itself on the LAN, it will reappear.')">
   <button class="link danger">Forget</button></form>{% endmacro %}
 
+<div class="kpis">
+  <div class="kpi"><div class="l"><svg class="i"><use href="#i-server"/></svg>Nodes online</div>
+    <div class="v">{{ kpis.online }} <small>/ {{ kpis.paired }}</small></div>
+    <div class="d{% if kpis.online < kpis.paired %} bad{% endif %}" title="{{ kpis.offline_note }}">{{ kpis.offline_note }}</div></div>
+  <div class="kpi"><div class="l"><svg class="i"><use href="#i-shield"/></svg>Plans healthy</div>
+    <div class="v">{{ kpis.plans_ok }} <small>/ {{ kpis.plans_total }}</small></div>
+    {% if kpis.plans_bad > 0 %}<div class="d bad">{{ kpis.plans_bad }} failing</div>
+    {% else if kpis.plans_total == 0 %}<div class="d">no backup plans yet</div>
+    {% else if kpis.plans_ok == kpis.plans_total %}<div class="d good">all plans succeeded</div>
+    {% else %}<div class="d">{{ kpis.plans_total - kpis.plans_ok }} without a successful run yet</div>{% endif %}</div>
+  <div class="kpi"><div class="l"><svg class="i"><use href="#i-upload"/></svg>Uploaded (24 h)</div>
+    <div class="v">{{ kpis.uploaded_value }} <small>{{ kpis.uploaded_unit }}</small></div>
+    <div class="d">{{ kpis.uploaded_note }}</div></div>
+  <div class="kpi"><div class="l"><svg class="i"><use href="#i-clock"/></svg>Oldest last success</div>
+    <div class="v">{{ kpis.oldest_value }} <small>{{ kpis.oldest_unit }}</small></div>
+    <div class="d" title="{{ kpis.oldest_note }}">{{ kpis.oldest_note }}</div></div>
+</div>
+
 {% if !alerts.is_empty() %}
 <section>
-  <h2>Alerts <span class="count err">{{ alerts.len() }}</span></h2>
   <ul class="alerts">
   {% for a in alerts %}
-    <li><span class="badge err">{{ a.kind }}</span>
-      {% if !a.node_id.is_empty() %}<a href="/nodes/{{ a.node_id }}">{{ a.node }}</a>:{% endif %}
-      {{ a.message }} <span class="muted">({{ a.since }})</span></li>
+    <li><svg class="i"><use href="#i-alert"/></svg>
+      <div><span class="kind">{{ a.kind }}</span> —
+        {% if !a.node_id.is_empty() %}<a href="/nodes/{{ a.node_id }}">{{ a.node }}</a>: {% endif %}{{ a.message }}
+        <div class="sub">since {{ a.since }}</div></div></li>
   {% endfor %}
   </ul>
 </section>
 {% endif %}
 
 <section>
-  <h2>Nodes</h2>
+  <h2>Nodes {% if !paired.is_empty() %}<span class="sub">{{ paired.len() }}</span>{% endif %}</h2>
   {% if paired.is_empty() %}
-  <p class="muted">No paired nodes yet. Agents on the LAN show up below under "Awaiting approval".</p>
+  <div class="empty">No paired nodes yet. Agents on the LAN show up below under “Awaiting approval”.</div>
   {% else %}
   <table>
-    <thead><tr><th>Node</th><th>Reachable</th><th>Plans</th><th>Configuration</th><th>Running now</th></tr></thead>
+    <thead><tr><th>Node</th><th>Status</th><th>Plans</th><th title="Oldest left, newest right">Last {{ paired[0].history.len() }} runs</th><th>Configuration</th><th>Running now</th></tr></thead>
     <tbody>
     {% for n in paired %}
-      <tr>
-        <td><a href="/nodes/{{ n.id }}"><strong>{{ n.name }}</strong></a><br><span class="muted">{{ n.os }} · {{ n.addr }}</span></td>
-        <td>{% if n.online %}<span class="badge ok">online</span>{% else %}<span class="badge warn">offline</span>{% endif %}
-          <br><span class="muted">{{ n.last_contact }}</span></td>
-        <td>{% if n.plans_total == 0 %}<span class="muted">none</span>{% else %}
+      <tr class="middle">
+        <td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+          <div><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="sub">{{ n.os }} · {{ n.addr }}</div></div></div></td>
+        <td>{% if n.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}
+          <div class="sub">{{ n.last_contact }}</div></td>
+        <td>{% if n.plans_total == 0 %}<span class="sub">none</span>{% else %}
           <span class="badge ok">{{ n.plans_ok }} ok</span>
           {% if n.plans_bad > 0 %}<span class="badge err">{{ n.plans_bad }} failed</span>{% endif %}
-          <span class="muted">of {{ n.plans_total }}</span>{% endif %}</td>
+          <span class="sub">of {{ n.plans_total }}</span>{% endif %}</td>
+        <td><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}"></i>{% endfor %}</span></td>
         <td><span class="badge {{ n.sync_class }}">{{ n.sync }}</span></td>
-        <td>{% for r in n.running %}
-          <div class="run"><span>{{ r.plan }} → {{ r.target }}{% if r.initial %} (initial backup){% endif %}</span>
-          <progress max="100" value="{{ r.percent }}"></progress> <span class="muted">{{ r.detail }}</span></div>
-        {% endfor %}</td>
+        <td>{% if n.running.is_empty() %}<span class="sub">Idle</span>{% endif %}
+          {% for r in n.running %}
+          <div class="run"><span class="what">{{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}
+            <span class="sub">· {{ r.percent }} %</span></span>
+          <progress max="100" value="{{ r.percent }}"></progress> <div class="sub">{{ r.detail }}</div></div>
+          {% endfor %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -46,20 +68,21 @@
 
 {% if !pending.is_empty() %}
 <section>
-  <h2>Awaiting approval</h2>
-  <p class="muted">The pairing code is in the agent's log, or run <code>sudo skytender agent pairing-code</code>.</p>
+  <h2>Awaiting approval <span class="sub">{{ pending.len() }}</span></h2>
+  <p class="muted">The pairing code is in the agent's log, or run <code>sudo skytender agent pairing-code</code> on the node.</p>
   <table>
     <thead><tr><th>Node</th><th>Address</th><th>Seen</th><th>Pairing code</th><th></th></tr></thead>
     <tbody>
     {% for n in pending %}
-      <tr>
-        <td><a href="/nodes/{{ n.id }}"><strong>{{ n.name }}</strong></a><br><span class="muted">{{ n.os }} · {{ n.id }}</span></td>
+      <tr class="middle">
+        <td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+          <div><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="sub">{{ n.os }} · {{ n.id }}</div></div></div></td>
         <td>{{ n.addr }}</td>
         <td>{{ n.seen }}</td>
         <td><form method="post" action="/nodes/{{ n.id }}/pair" class="inline">
           <input name="code" placeholder="ABCD-EFGH" size="10" required autocomplete="off">
           <button>Pair</button></form></td>
-        <td>{% call forget(n) %}{% endcall %}</td>
+        <td class="right">{% call forget(n) %}{% endcall %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -69,13 +92,15 @@
 
 {% if !foreign.is_empty() %}
 <section>
-  <h2>Other fleets</h2>
+  <h2>Other fleets <span class="sub">{{ foreign.len() }}</span></h2>
   <table>
     <thead><tr><th>Node</th><th>Address</th><th>Fleet</th><th>Seen</th><th></th></tr></thead>
     <tbody>
     {% for n in foreign %}
-      <tr><td>{{ n.name }}<br><span class="muted">{{ n.os }}</span></td><td>{{ n.addr }}</td><td><code>{{ n.fleet }}</code></td><td>{{ n.seen }}</td>
-        <td>{% call forget(n) %}{% endcall %}</td></tr>
+      <tr class="middle"><td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+          <div><strong>{{ n.name }}</strong><div class="sub">{{ n.os }}</div></div></div></td>
+        <td>{{ n.addr }}</td><td><code>{{ n.fleet }}</code></td><td>{{ n.seen }}</td>
+        <td class="right">{% call forget(n) %}{% endcall %}</td></tr>
     {% endfor %}
     </tbody>
   </table>

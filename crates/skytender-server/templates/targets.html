@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Targets – Skytender{% endblock %}
 {% block content %}
-<h1>Targets <a class="button small" href="/targets/new">+ Target</a></h1>
+<div class="ph"><div><h1>Targets</h1><p class="muted">rclone remotes the nodes back up to</p></div>
+  <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add target</a></div>
 {% include "flash.html" %}
 <p class="muted">A target is an rclone remote. Each node gets its own restic repo there at <code>&lt;base path&gt;/&lt;node ID&gt;</code>. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
 {% if targets.is_empty() %}<p class="muted">No targets yet.</p>{% else %}

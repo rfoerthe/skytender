@@ -211,6 +211,7 @@ struct NodeView {
     id: String,
     name: String,
     os: String,
+    icon: &'static str,
     addr: String,
     online: bool,
     last_contact: String,
@@ -221,6 +222,34 @@ struct NodeView {
     plans_bad: usize,
     plans_total: usize,
     running: Vec<RunView>,
+    /// Last runs, oldest first, padded to [`HISTORY_LEN`] (dashboard strip).
+    history: Vec<HistCell>,
+}
+
+/// Number of runs shown in a node's history strip.
+const HISTORY_LEN: usize = 14;
+
+/// One cell of the run-history strip.
+struct HistCell {
+    class: &'static str,
+    title: String,
+}
+
+/// Key figures at the top of the dashboard.
+#[derive(Default)]
+struct Kpis {
+    online: usize,
+    paired: usize,
+    offline_note: String,
+    plans_ok: usize,
+    plans_total: usize,
+    plans_bad: usize,
+    uploaded_value: String,
+    uploaded_unit: String,
+    uploaded_note: String,
+    oldest_value: String,
+    oldest_unit: &'static str,
+    oldest_note: String,
 }
 
 struct RunView {
@@ -291,6 +320,7 @@ struct SimpleNode {
     id: String,
     name: String,
     os: String,
+    icon: &'static str,
     addr: String,
     seen: String,
     fleet: String,
@@ -322,10 +352,12 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         }
         running = s.agent.running.iter().map(run_view).collect();
     }
+    let history = history_cells(st, n, running.len());
     NodeView {
         id: n.id.clone(),
         name: n.display_name().to_string(),
         os: n.os.clone(),
+        icon: os_icon(&n.os),
         addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
         online: online(n),
         last_contact: fmt_ago(n.last_contact),
@@ -336,6 +368,118 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         plans_bad: bad,
         plans_total: total,
         running,
+        history,
+    }
+}
+
+/// Icon for the node's operating system (`#i-…` in base.html).
+fn os_icon(os: &str) -> &'static str {
+    match os {
+        "macos" => "laptop",
+        "windows" => "monitor",
+        _ => "server",
+    }
+}
+
+/// Run-history strip: the last finished runs plus the ones running now, oldest first,
+/// left-padded with empty cells so all strips line up.
+fn history_cells(st: &State, n: &NodeRow, running: usize) -> Vec<HistCell> {
+    let running = running.min(HISTORY_LEN);
+    let jobs = st.db.recent_jobs(&n.id, HISTORY_LEN - running).unwrap_or_default();
+    history_from(&jobs, running)
+}
+
+/// `jobs` newest first (as the DB returns them), `running` = jobs running right now.
+fn history_from(jobs: &[JobRecord], running: usize) -> Vec<HistCell> {
+    let mut cells: Vec<HistCell> = jobs
+        .iter()
+        .rev()
+        .map(|j| {
+            let (label, class) = status_label(Some(j.status));
+            let what = if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} {}", j.kind.label(), j.target) };
+            HistCell { class, title: format!("{what} · {label} · {}", fmt_time(Some(j.started_at))) }
+        })
+        .collect();
+    cells.extend((0..running).map(|_| HistCell { class: "run", title: "running now".into() }));
+    let pad = HISTORY_LEN.saturating_sub(cells.len());
+    cells.splice(0..0, (0..pad).map(|_| HistCell { class: "none", title: "no run".into() }));
+    cells
+}
+
+/// Splits a duration since `t` into a number and a unit for a KPI tile.
+fn age_parts(t: DateTime<Utc>) -> (String, &'static str) {
+    let s = (Utc::now() - t).num_seconds().max(0);
+    match s {
+        0..=3599 => ((s / 60).to_string(), "min"),
+        3600..=172_799 => ((s / 3600).to_string(), "h"),
+        _ => ((s / 86400).to_string(), "days"),
+    }
+}
+
+fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
+    let offline: Vec<&str> = views.iter().filter(|v| !v.online).map(|v| v.name.as_str()).collect();
+    let offline_note = match offline.len() {
+        0 if views.is_empty() => "no nodes paired yet".into(),
+        0 => "all nodes reachable".into(),
+        1..=2 => format!("{} offline", offline.join(", ")),
+        k => format!("{k} nodes offline"),
+    };
+    let plans_ok = views.iter().map(|v| v.plans_ok).sum();
+    let plans_bad: usize = views.iter().map(|v| v.plans_bad).sum();
+    let plans_total = views.iter().map(|v| v.plans_total).sum();
+
+    let jobs = st.db.jobs_since(Utc::now() - chrono::Duration::hours(24)).unwrap_or_default();
+    let backups: Vec<&JobRecord> = jobs.iter().filter(|j| j.kind == JobKind::Backup).collect();
+    let bytes: u64 = backups.iter().filter_map(|j| j.data_added_packed.or(j.data_added)).sum();
+    let (uploaded_value, uploaded_unit) = match skytender_agent::fmt_bytes(bytes).split_once(' ') {
+        Some((v, u)) => (v.to_string(), u.to_string()),
+        None => (skytender_agent::fmt_bytes(bytes), String::new()),
+    };
+    let failed = backups.iter().filter(|j| j.status == JobStatus::Failed).count();
+    let mut uploaded_note = format!("{} run{}", backups.len(), if backups.len() == 1 { "" } else { "s" });
+    if failed > 0 {
+        uploaded_note += &format!(" · {failed} failed");
+    }
+
+    // The enabled backup plan whose last success lies furthest back ("never" wins).
+    let mut oldest: Option<(Option<DateTime<Utc>>, String)> = None;
+    for n in paired {
+        let Some(s) = &n.status else { continue };
+        for p in s.agent.plans.iter().filter(|p| p.enabled && p.kind == JobKind::Backup) {
+            let older = match &oldest {
+                None => true,
+                Some((cur, _)) => match (p.last_success, cur) {
+                    (None, Some(_)) => true,
+                    (Some(a), Some(b)) => a < *b,
+                    _ => false,
+                },
+            };
+            if older {
+                oldest = Some((p.last_success, format!("{} / {}", n.display_name(), p.name)));
+            }
+        }
+    }
+    let (oldest_value, oldest_unit, oldest_note) = match oldest {
+        None => ("–".into(), "", "no backup plans".into()),
+        Some((None, what)) => ("never".into(), "", what),
+        Some((Some(t), what)) => {
+            let (v, u) = age_parts(t);
+            (v, u, what)
+        }
+    };
+    Kpis {
+        online: views.len() - offline.len(),
+        paired: views.len(),
+        offline_note,
+        plans_ok,
+        plans_total,
+        plans_bad,
+        uploaded_value,
+        uploaded_unit,
+        uploaded_note,
+        oldest_value,
+        oldest_unit,
+        oldest_note,
     }
 }
 
@@ -533,6 +677,7 @@ struct LoginTpl {
 #[derive(Template)]
 #[template(path = "dashboard_body.html")]
 struct DashboardBody {
+    kpis: Kpis,
     alerts: Vec<AlertView>,
     paired: Vec<NodeView>,
     pending: Vec<SimpleNode>,
@@ -723,6 +868,11 @@ async fn logout(AxState(st): AxState<State>, headers: HeaderMap) -> WebResult {
     Ok(r)
 }
 
+/// Server version shown in the sidebar.
+pub(crate) fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Short content hash of an embedded file (for ETag and cache busting).
 fn asset_hash(c: &rust_embed::EmbeddedFile) -> String {
     c.metadata.sha256_hash()[..8].iter().map(|b| format!("{b:02x}")).collect()
@@ -783,13 +933,17 @@ fn dashboard_body(st: &State) -> WebResult<String> {
         id: n.id.clone(),
         name: n.display_name().to_string(),
         os: n.os.clone(),
+        icon: os_icon(&n.os),
         addr: n.addrs.join(", "),
         seen: fmt_ago(n.last_seen),
         fleet: n.fleet.clone(),
     };
+    let paired_rows: Vec<&NodeRow> = nodes.iter().filter(|n| n.state == NodeState::Paired).collect();
+    let paired: Vec<NodeView> = paired_rows.iter().map(|n| node_view(st, n)).collect();
     Ok(DashboardBody {
+        kpis: kpis(st, &paired_rows, &paired),
         alerts: alert_views(st),
-        paired: nodes.iter().filter(|n| n.state == NodeState::Paired).map(|n| node_view(st, n)).collect(),
+        paired,
         pending: nodes.iter().filter(|n| n.state == NodeState::Pending).map(simple).collect(),
         foreign: nodes.iter().filter(|n| n.state == NodeState::Foreign).map(simple).collect(),
     }
@@ -1897,6 +2051,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             os: "macos".into(),
+            icon: "laptop",
             addr: "192.0.2.2".into(),
             seen: "1 min ago".into(),
             fleet: "00f382f1aba50257".into(),
@@ -1905,11 +2060,33 @@ mod tests {
 
     #[test]
     fn pending_and_foreign_nodes_can_be_forgotten() {
-        let html = DashboardBody { alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
+        let html = DashboardBody { kpis: Kpis::default(), alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
             .render()
             .unwrap();
         assert!(html.contains(r#"action="/nodes/p1/forget""#));
         assert!(html.contains(r#"action="/nodes/f1/forget""#));
         assert_eq!(html.matches(">Forget</button>").count(), 2);
+    }
+
+    fn job(id: i64, status: JobStatus) -> JobRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "plan": "home", "target": "pcloud", "trigger": "schedule", "initial": false,
+            "started_at": "2026-11-30T10:00:00Z", "finished_at": null, "status": status.as_str(),
+            "exit_code": null, "snapshot_id": null, "files_new": null, "files_changed": null,
+            "data_added": null, "data_added_packed": null, "bytes_processed": null,
+            "duration_secs": null, "retries": 0, "file_errors": 0, "error": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn history_strip_is_padded_and_oldest_first() {
+        // Newest first, as from the DB: the failed run is the most recent one.
+        let jobs = vec![job(3, JobStatus::Failed), job(2, JobStatus::Success), job(1, JobStatus::Warning)];
+        let cells = history_from(&jobs, 1);
+        assert_eq!(cells.len(), HISTORY_LEN);
+        let classes: Vec<&str> = cells.iter().map(|c| c.class).collect();
+        assert!(classes[..HISTORY_LEN - 4].iter().all(|c| *c == "none"));
+        assert_eq!(&classes[HISTORY_LEN - 4..], &["warn", "ok", "err", "run"]);
     }
 }

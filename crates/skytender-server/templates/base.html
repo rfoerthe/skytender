@@ -9,20 +9,50 @@
 <script src="{{ crate::web::asset_url("app.js")|safe }}" defer></script>
 </head>
 <body>
+{# Icon sprite (outline icons in the style of Lucide, ISC licence): <svg class="i"><use href="#i-NAME"/></svg> #}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5Z"/></symbol>
+  <symbol id="i-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+</svg>
 {% if !nav.is_empty() %}
-<header class="top">
-  <a class="brand" href="/">Skytender</a>
+<div class="shell">
+<aside class="side">
+  <a class="brand" href="/"><span class="mark"><svg class="i"><use href="#i-cloud"/></svg></span>Skytender</a>
+  <div class="navlbl">Fleet</div>
   <nav>
-    <a href="/" class="{% if nav == "dashboard" %}active{% endif %}">Dashboard</a>
-    <a href="/targets" class="{% if nav == "targets" %}active{% endif %}">Targets</a>
-    <a href="/settings" class="{% if nav == "settings" %}active{% endif %}">Settings</a>
+    <a href="/" class="{% if nav == "dashboard" %}active{% endif %}"><svg class="i"><use href="#i-grid"/></svg>Dashboard</a>
+    <a href="/targets" class="{% if nav == "targets" %}active{% endif %}"><svg class="i"><use href="#i-cloud"/></svg>Targets</a>
   </nav>
-  <form method="post" action="/logout" class="logout"><button class="link">Log out</button></form>
-</header>
-{% endif %}
+  <div class="navlbl">Server</div>
+  <nav>
+    <a href="/settings" class="{% if nav == "settings" %}active{% endif %}"><svg class="i"><use href="#i-cog"/></svg>Settings</a>
+  </nav>
+  <div class="foot">
+    <div class="ver">Skytender {{ crate::web::version() }}</div>
+    <form method="post" action="/logout" class="logout"><button class="navlink"><svg class="i"><use href="#i-logout"/></svg>Log out</button></form>
+  </div>
+</aside>
 <main>
-{% if !nav.is_empty() %}<div hx-get="/p/banner" hx-trigger="load, every 30s" hx-swap="innerHTML"></div>{% endif %}
+<div hx-get="/p/banner" hx-trigger="load, every 30s" hx-swap="innerHTML"></div>
 {% block content %}{% endblock %}
 </main>
+</div>
+{% else %}
+<main class="bare">
+{% block bare %}{% endblock %}
+</main>
+{% endif %}
 </body>
 </html>

@@ -2,14 +2,14 @@
 <section>
   <h2>Running now</h2>
   {% for r in node.running %}
-  <div class="run big"><strong>{{ r.plan }}</strong> → {{ r.target }}{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
-    <progress max="100" value="{{ r.percent }}"></progress> <span>{{ r.percent }}% read</span> <span class="muted">{{ r.detail }}</span></div>
+  <div class="run big"><span class="dot run"></span><span><strong>{{ r.plan }}</strong> → {{ r.target }}</span>{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
+    <progress max="100" value="{{ r.percent }}"></progress> <span class="num">{{ r.percent }} % read</span> <span class="muted">{{ r.detail }}</span></div>
   {% endfor %}
 </section>
 {% endif %}
 
 <section>
-  <h2>Plans <a class="button small" href="/nodes/{{ node.id }}/plans/new">+ Plan</a></h2>
+  <h2>Plans <a class="button small secondary" href="/nodes/{{ node.id }}/plans/new"><svg class="i"><use href="#i-plus"/></svg>Plan</a></h2>
   {% if plans.is_empty() %}<p class="muted">No plans yet.</p>{% else %}
   <table>
     <thead><tr><th>Plan</th><th>What → Where</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
@@ -23,7 +23,7 @@
         <td><span class="badge {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
         <td>{{ p.next_due }}</td>
         <td class="right">
-          <button class="small" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML">Back up now</button>
+          <button class="small secondary" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML"><svg class="i"><use href="#i-play"/></svg>Back up now</button>
           <a href="/nodes/{{ node.id }}/plans/{{ p.name }}">Edit</a>
           <form method="post" action="/nodes/{{ node.id }}/plans/{{ p.name }}/delete" class="inline" onsubmit="return confirm('Delete plan {{ p.name }}? The repo and snapshots are kept.')"><button class="link danger">Delete</button></form>
         </td>
