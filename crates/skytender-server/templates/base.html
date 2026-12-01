@@ -4,25 +4,80 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Skytender{% endblock %}</title>
+{# Theme before first paint: the choice saved by the sidebar switch, else the OS setting. #}
+<script>(function(){var d=document.documentElement;if(d.dataset.theme)return;var t=null;try{t=localStorage.getItem("skytender-theme")}catch(e){}d.dataset.theme=t==="dark"||t==="light"?t:(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")})()</script>
 <link rel="stylesheet" href="{{ crate::web::asset_url("app.css")|safe }}">
 <script src="{{ crate::web::asset_url("htmx.min.js")|safe }}" defer></script>
 <script src="{{ crate::web::asset_url("app.js")|safe }}" defer></script>
 </head>
 <body>
+{# Icon sprite (outline icons in the style of Lucide, ISC licence): <svg class="i"><use href="#i-NAME"/></svg> #}
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5Z"/></symbol>
+  <symbol id="i-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6Z"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1H8.5a2 2 0 0 0-1.9 1.4L4 19H5"/><path d="M4 19h14l3-8H8.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+</svg>
 {% if !nav.is_empty() %}
-<header class="top">
-  <a class="brand" href="/">Skytender</a>
+<div class="shell">
+<aside class="side">
+  <a class="brand" href="/"><span class="mark"><svg class="i"><use href="#i-cloud"/></svg></span>Skytender</a>
+  <div class="navlbl">Fleet</div>
   <nav>
-    <a href="/" class="{% if nav == "dashboard" %}active{% endif %}">Dashboard</a>
-    <a href="/targets" class="{% if nav == "targets" %}active{% endif %}">Targets</a>
-    <a href="/settings" class="{% if nav == "settings" %}active{% endif %}">Settings</a>
+    <a href="/" class="{% if nav == "dashboard" %}active{% endif %}"><svg class="i"><use href="#i-grid"/></svg>Dashboard</a>
+    <a href="/targets" class="{% if nav == "targets" %}active{% endif %}"><svg class="i"><use href="#i-cloud"/></svg>Targets</a>
   </nav>
-  <form method="post" action="/logout" class="logout"><button class="link">Log out</button></form>
-</header>
-{% endif %}
+  <div class="navlbl">Server</div>
+  <nav>
+    <a href="/settings" class="{% if nav == "settings" %}active{% endif %}"><svg class="i"><use href="#i-cog"/></svg>Settings</a>
+  </nav>
+  <div class="foot">
+    <div class="theme-switch" role="group" aria-label="Color theme">
+      <button type="button" data-theme-set="light" aria-pressed="false" title="Light theme"><svg class="i"><use href="#i-sun"/></svg><span>Light</span></button>
+      <button type="button" data-theme-set="dark" aria-pressed="false" title="Dark theme"><svg class="i"><use href="#i-moon"/></svg><span>Dark</span></button>
+    </div>
+    <div class="ver">Skytender {{ crate::web::version() }}</div>
+    <form method="post" action="/logout" class="logout"><button class="navlink"><svg class="i"><use href="#i-logout"/></svg>Log out</button></form>
+  </div>
+</aside>
 <main>
-{% if !nav.is_empty() %}<div hx-get="/p/banner" hx-trigger="load, every 30s" hx-swap="innerHTML"></div>{% endif %}
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<dialog class="confirm" id="confirm">
+  <form method="dialog">
+    <h3><svg class="i"><use href="#i-alert"/></svg><span class="title">Are you sure?</span></h3>
+    <p class="msg"></p>
+    <div class="row"><button value="cancel" class="secondary">Cancel</button><button value="ok" class="ok danger solid">Confirm</button></div>
+  </form>
+</dialog>
+<div hx-get="/p/banner" hx-trigger="load, every 30s" hx-swap="innerHTML"></div>
 {% block content %}{% endblock %}
 </main>
+</div>
+{% else %}
+<main class="bare">
+{% block bare %}{% endblock %}
+</main>
+{% endif %}
 </body>
 </html>

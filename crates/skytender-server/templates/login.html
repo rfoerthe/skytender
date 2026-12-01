@@ -1,12 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Log in – Skytender{% endblock %}
-{% block content %}
+{% block bare %}
+<div class="login-wrap">
 <div class="login">
-  <h1>Skytender</h1>
+  <div class="brand"><span class="mark"><svg class="i"><use href="#i-cloud"/></svg></span>Skytender</div>
   {% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
   <form method="post" action="/login">
     <label>Admin password <input type="password" name="password" autofocus required></label>
     <button>Log in</button>
   </form>
+</div>
 </div>
 {% endblock %}

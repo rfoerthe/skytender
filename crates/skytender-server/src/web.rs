@@ -103,6 +103,11 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+/// A notification for htmx responses; app.js moves it into the toast stack.
+fn toast(class: &str, escaped_msg: &str) -> Response {
+    Html(format!(r#"<div class="toast {class}" role="status">{escaped_msg}</div>"#)).into_response()
+}
+
 fn back(path: &str, ok: Option<&str>, err: Option<&str>) -> Response {
     let mut url = path.to_string();
     let sep = if url.contains('?') { '&' } else { '?' };
@@ -142,7 +147,7 @@ async fn require_login(AxState(st): AxState<State>, req: Request, next: Next) ->
             {
                 let msg = format!("This server is {} – make changes on the active server", st.mode().label());
                 if req.headers().contains_key("hx-request") {
-                    return Html(format!(r#"<div class="flash err">{msg}</div>"#)).into_response();
+                    return toast("err", &msg);
                 }
                 return back("/settings", None, Some(&msg));
             }
@@ -189,6 +194,59 @@ fn fmt_secs(s: u64) -> String {
     }
 }
 
+/// A point in time for the UI: rendered as a relative time ("12 s ago", "in 3 h") inside a
+/// `<time>` element whose tooltip shows the exact local time. The output is HTML (it only
+/// contains formatted numbers), so templates print it without escaping.
+#[derive(Clone, Copy, Default)]
+struct When {
+    t: Option<DateTime<Utc>>,
+    /// A schedule's next run: a time in the past means "due now", not "x ago".
+    next: bool,
+}
+
+impl When {
+    fn at(t: Option<DateTime<Utc>>) -> Self {
+        When { t, next: false }
+    }
+    fn next(t: Option<DateTime<Utc>>) -> Self {
+        When { t, next: true }
+    }
+}
+
+/// Relative description of `t` as seen from `now`.
+fn fmt_rel(t: DateTime<Utc>, now: DateTime<Utc>, next: bool) -> String {
+    let d = (t - now).num_seconds();
+    let unit = |s: i64| match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s / 60),
+        3600..=86_399 => format!("{} h", s / 3600),
+        86_400..=172_799 => "1 day".into(),
+        _ => format!("{} days", s / 86_400),
+    };
+    match d {
+        _ if next && d <= 0 => "due now".into(),
+        -9..=9 => "just now".into(),
+        _ if d < 0 => format!("{} ago", unit(-d)),
+        _ => format!("in {}", unit(d)),
+    }
+}
+
+impl std::fmt::Display for When {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(t) = self.t else { return f.write_str("–") };
+        let l = t.with_timezone(&Local);
+        write!(
+            f,
+            r#"<time datetime="{}" title="{}">{}</time>"#,
+            t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            l.format("%a %Y-%m-%d %H:%M:%S"),
+            fmt_rel(t, Utc::now(), self.next)
+        )
+    }
+}
+
+impl askama::filters::HtmlSafe for When {}
+
 fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
     match s {
         Some(JobStatus::Success) => ("ok", "ok"),
@@ -211,9 +269,10 @@ struct NodeView {
     id: String,
     name: String,
     os: String,
+    icon: &'static str,
     addr: String,
     online: bool,
-    last_contact: String,
+    last_contact: When,
     error: String,
     sync: String,
     sync_class: &'static str,
@@ -221,6 +280,34 @@ struct NodeView {
     plans_bad: usize,
     plans_total: usize,
     running: Vec<RunView>,
+    /// Last runs, oldest first, padded to [`HISTORY_LEN`] (dashboard strip).
+    history: Vec<HistCell>,
+}
+
+/// Number of runs shown in a node's history strip.
+const HISTORY_LEN: usize = 14;
+
+/// One cell of the run-history strip.
+struct HistCell {
+    class: &'static str,
+    title: String,
+}
+
+/// Key figures at the top of the dashboard.
+#[derive(Default)]
+struct Kpis {
+    online: usize,
+    paired: usize,
+    offline_note: String,
+    plans_ok: usize,
+    plans_total: usize,
+    plans_bad: usize,
+    uploaded_value: String,
+    uploaded_unit: String,
+    uploaded_note: String,
+    oldest_value: String,
+    oldest_unit: &'static str,
+    oldest_note: String,
 }
 
 struct RunView {
@@ -237,10 +324,10 @@ struct PlanView {
     target: String,
     schedule: String,
     conditions: String,
-    last_success: String,
+    last_success: When,
     status: &'static str,
     status_class: &'static str,
-    next_due: String,
+    next_due: When,
     note: String,
     enabled: bool,
 }
@@ -249,7 +336,7 @@ struct JobView {
     id: i64,
     plan: String,
     trigger: String,
-    start: String,
+    start: When,
     duration: String,
     status: &'static str,
     status_class: &'static str,
@@ -267,15 +354,15 @@ struct MaintView {
     label: &'static str,
     target: String,
     schedule: String,
-    last_success: String,
+    last_success: When,
     status: &'static str,
     status_class: &'static str,
-    next_due: String,
+    next_due: When,
     note: String,
 }
 
 struct EventView {
-    time: String,
+    time: When,
     text: String,
 }
 
@@ -284,15 +371,16 @@ struct AlertView {
     node_id: String,
     node: String,
     message: String,
-    since: String,
+    since: When,
 }
 
 struct SimpleNode {
     id: String,
     name: String,
     os: String,
+    icon: &'static str,
     addr: String,
-    seen: String,
+    seen: When,
     fleet: String,
 }
 
@@ -322,13 +410,15 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         }
         running = s.agent.running.iter().map(run_view).collect();
     }
+    let history = history_cells(st, n, running.len());
     NodeView {
         id: n.id.clone(),
         name: n.display_name().to_string(),
         os: n.os.clone(),
+        icon: os_icon(&n.os),
         addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
         online: online(n),
-        last_contact: fmt_ago(n.last_contact),
+        last_contact: When::at(n.last_contact),
         error: n.last_error.clone().unwrap_or_default(),
         sync,
         sync_class,
@@ -336,6 +426,118 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         plans_bad: bad,
         plans_total: total,
         running,
+        history,
+    }
+}
+
+/// Icon for the node's operating system (`#i-…` in base.html).
+fn os_icon(os: &str) -> &'static str {
+    match os {
+        "macos" => "laptop",
+        "windows" => "monitor",
+        _ => "server",
+    }
+}
+
+/// Run-history strip: the last finished runs plus the ones running now, oldest first,
+/// left-padded with empty cells so all strips line up.
+fn history_cells(st: &State, n: &NodeRow, running: usize) -> Vec<HistCell> {
+    let running = running.min(HISTORY_LEN);
+    let jobs = st.db.recent_jobs(&n.id, HISTORY_LEN - running).unwrap_or_default();
+    history_from(&jobs, running)
+}
+
+/// `jobs` newest first (as the DB returns them), `running` = jobs running right now.
+fn history_from(jobs: &[JobRecord], running: usize) -> Vec<HistCell> {
+    let mut cells: Vec<HistCell> = jobs
+        .iter()
+        .rev()
+        .map(|j| {
+            let (label, class) = status_label(Some(j.status));
+            let what = if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} {}", j.kind.label(), j.target) };
+            HistCell { class, title: format!("{what} · {label} · {}", fmt_time(Some(j.started_at))) }
+        })
+        .collect();
+    cells.extend((0..running).map(|_| HistCell { class: "run", title: "running now".into() }));
+    let pad = HISTORY_LEN.saturating_sub(cells.len());
+    cells.splice(0..0, (0..pad).map(|_| HistCell { class: "none", title: "no run".into() }));
+    cells
+}
+
+/// Splits a duration since `t` into a number and a unit for a KPI tile.
+fn age_parts(t: DateTime<Utc>) -> (String, &'static str) {
+    let s = (Utc::now() - t).num_seconds().max(0);
+    match s {
+        0..=3599 => ((s / 60).to_string(), "min"),
+        3600..=172_799 => ((s / 3600).to_string(), "h"),
+        _ => ((s / 86400).to_string(), "days"),
+    }
+}
+
+fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
+    let offline: Vec<&str> = views.iter().filter(|v| !v.online).map(|v| v.name.as_str()).collect();
+    let offline_note = match offline.len() {
+        0 if views.is_empty() => "no nodes paired yet".into(),
+        0 => "all nodes reachable".into(),
+        1..=2 => format!("{} offline", offline.join(", ")),
+        k => format!("{k} nodes offline"),
+    };
+    let plans_ok = views.iter().map(|v| v.plans_ok).sum();
+    let plans_bad: usize = views.iter().map(|v| v.plans_bad).sum();
+    let plans_total = views.iter().map(|v| v.plans_total).sum();
+
+    let jobs = st.db.jobs_since(Utc::now() - chrono::Duration::hours(24)).unwrap_or_default();
+    let backups: Vec<&JobRecord> = jobs.iter().filter(|j| j.kind == JobKind::Backup).collect();
+    let bytes: u64 = backups.iter().filter_map(|j| j.data_added_packed.or(j.data_added)).sum();
+    let (uploaded_value, uploaded_unit) = match skytender_agent::fmt_bytes(bytes).split_once(' ') {
+        Some((v, u)) => (v.to_string(), u.to_string()),
+        None => (skytender_agent::fmt_bytes(bytes), String::new()),
+    };
+    let failed = backups.iter().filter(|j| j.status == JobStatus::Failed).count();
+    let mut uploaded_note = format!("{} run{}", backups.len(), if backups.len() == 1 { "" } else { "s" });
+    if failed > 0 {
+        uploaded_note += &format!(" · {failed} failed");
+    }
+
+    // The enabled backup plan whose last success lies furthest back ("never" wins).
+    let mut oldest: Option<(Option<DateTime<Utc>>, String)> = None;
+    for n in paired {
+        let Some(s) = &n.status else { continue };
+        for p in s.agent.plans.iter().filter(|p| p.enabled && p.kind == JobKind::Backup) {
+            let older = match &oldest {
+                None => true,
+                Some((cur, _)) => match (p.last_success, cur) {
+                    (None, Some(_)) => true,
+                    (Some(a), Some(b)) => a < *b,
+                    _ => false,
+                },
+            };
+            if older {
+                oldest = Some((p.last_success, format!("{} / {}", n.display_name(), p.name)));
+            }
+        }
+    }
+    let (oldest_value, oldest_unit, oldest_note) = match oldest {
+        None => ("–".into(), "", "no backup plans".into()),
+        Some((None, what)) => ("never".into(), "", what),
+        Some((Some(t), what)) => {
+            let (v, u) = age_parts(t);
+            (v, u, what)
+        }
+    };
+    Kpis {
+        online: views.len() - offline.len(),
+        paired: views.len(),
+        offline_note,
+        plans_ok,
+        plans_total,
+        plans_bad,
+        uploaded_value,
+        uploaded_unit,
+        uploaded_note,
+        oldest_value,
+        oldest_unit,
+        oldest_note,
     }
 }
 
@@ -387,10 +589,10 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
             target: p.target.clone(),
             schedule: p.schedule.describe(),
             conditions: p.conditions.describe(),
-            last_success: fmt_time(ps.and_then(|x| x.last_success)),
+            last_success: When::at(ps.and_then(|x| x.last_success)),
             status: label,
             status_class: class,
-            next_due: fmt_time(ps.and_then(|x| x.next_due)),
+            next_due: When::next(ps.and_then(|x| x.next_due)),
             note: note.join(", "),
             enabled: p.enabled,
         });
@@ -419,10 +621,10 @@ fn maint_views(n: &NodeRow) -> Vec<MaintView> {
                 label: t.kind.label(),
                 target: t.target.clone(),
                 schedule: t.schedule.clone(),
-                last_success: fmt_time(t.last_success),
+                last_success: When::at(t.last_success),
                 status,
                 status_class,
-                next_due: fmt_time(t.next_due),
+                next_due: When::next(t.next_due),
                 note: note.join(", "),
             }
         })
@@ -448,7 +650,7 @@ fn job_view(j: &JobRecord) -> JobView {
         id: j.id,
         plan: if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} · {}", j.kind.label(), j.target) },
         trigger: format!("{}{}", trigger_label(j.trigger), if j.initial { " · initial backup" } else { "" }),
-        start: fmt_time(Some(j.started_at)),
+        start: When::at(Some(j.started_at)),
         duration: j.duration_secs.map(|s| fmt_secs(s as u64)).unwrap_or_else(|| "–".into()),
         status,
         status_class,
@@ -494,7 +696,7 @@ fn event_view(e: &Event) -> EventView {
         EventKind::Paired { fleet } => format!("Paired (fleet {fleet})"),
         EventKind::PasswordGenerated { target, path } => format!("Repo password for {target} generated ({path}) – back it up!"),
     };
-    EventView { time: fmt_time(Some(e.ts)), text }
+    EventView { time: When::at(Some(e.ts)), text }
 }
 
 fn alert_views(st: &State) -> Vec<AlertView> {
@@ -509,7 +711,7 @@ fn alert_views(st: &State) -> Vec<AlertView> {
             node: a.node_id.as_ref().and_then(|i| names.get(i).cloned()).unwrap_or_default(),
             node_id: a.node_id.unwrap_or_default(),
             message: a.message,
-            since: fmt_ago(Some(a.raised_at)),
+            since: When::at(Some(a.raised_at)),
         })
         .collect()
 }
@@ -533,6 +735,7 @@ struct LoginTpl {
 #[derive(Template)]
 #[template(path = "dashboard_body.html")]
 struct DashboardBody {
+    kpis: Kpis,
     alerts: Vec<AlertView>,
     paired: Vec<NodeView>,
     pending: Vec<SimpleNode>,
@@ -723,6 +926,11 @@ async fn logout(AxState(st): AxState<State>, headers: HeaderMap) -> WebResult {
     Ok(r)
 }
 
+/// Server version shown in the sidebar.
+pub(crate) fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Short content hash of an embedded file (for ETag and cache busting).
 fn asset_hash(c: &rust_embed::EmbeddedFile) -> String {
     c.metadata.sha256_hash()[..8].iter().map(|b| format!("{b:02x}")).collect()
@@ -783,13 +991,17 @@ fn dashboard_body(st: &State) -> WebResult<String> {
         id: n.id.clone(),
         name: n.display_name().to_string(),
         os: n.os.clone(),
+        icon: os_icon(&n.os),
         addr: n.addrs.join(", "),
-        seen: fmt_ago(n.last_seen),
+        seen: When::at(n.last_seen),
         fleet: n.fleet.clone(),
     };
+    let paired_rows: Vec<&NodeRow> = nodes.iter().filter(|n| n.state == NodeState::Paired).collect();
+    let paired: Vec<NodeView> = paired_rows.iter().map(|n| node_view(st, n)).collect();
     Ok(DashboardBody {
+        kpis: kpis(st, &paired_rows, &paired),
         alerts: alert_views(st),
-        paired: nodes.iter().filter(|n| n.state == NodeState::Paired).map(|n| node_view(st, n)).collect(),
+        paired,
         pending: nodes.iter().filter(|n| n.state == NodeState::Pending).map(simple).collect(),
         foreign: nodes.iter().filter(|n| n.state == NodeState::Foreign).map(simple).collect(),
     }
@@ -912,7 +1124,7 @@ async fn plan_run(AxState(st): AxState<State>, Path((id, name)): Path<(String, S
     };
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
-    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+    Ok(toast(class, &msg))
 }
 
 // ------------------------------------------------------------------ Validation
@@ -1643,13 +1855,13 @@ async fn maintenance_run(
     };
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
-    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+    Ok(toast(class, &msg))
 }
 
 struct SnapView {
     id: String,
     short_id: String,
-    time: String,
+    time: When,
     plan: String,
     paths: Vec<String>,
     size: String,
@@ -1677,7 +1889,7 @@ async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(S
         .into_iter()
         .map(|s| SnapView {
             plan: s.plan().unwrap_or("–").to_string(),
-            time: s.time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
+            time: When::at(Some(s.time)),
             size: s.summary.as_ref().map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_else(|| "–".into()),
             files: s.summary.as_ref().map(|x| x.total_files_processed.to_string()).unwrap_or_else(|| "–".into()),
             id: s.id,
@@ -1897,19 +2109,61 @@ mod tests {
             id: id.into(),
             name: id.into(),
             os: "macos".into(),
+            icon: "laptop",
             addr: "192.0.2.2".into(),
-            seen: "1 min ago".into(),
+            seen: When::default(),
             fleet: "00f382f1aba50257".into(),
         }
     }
 
     #[test]
     fn pending_and_foreign_nodes_can_be_forgotten() {
-        let html = DashboardBody { alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
+        let html = DashboardBody { kpis: Kpis::default(), alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
             .render()
             .unwrap();
         assert!(html.contains(r#"action="/nodes/p1/forget""#));
         assert!(html.contains(r#"action="/nodes/f1/forget""#));
         assert_eq!(html.matches(">Forget</button>").count(), 2);
     }
+
+    fn job(id: i64, status: JobStatus) -> JobRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "plan": "home", "target": "pcloud", "trigger": "schedule", "initial": false,
+            "started_at": "2026-11-30T10:00:00Z", "finished_at": null, "status": status.as_str(),
+            "exit_code": null, "snapshot_id": null, "files_new": null, "files_changed": null,
+            "data_added": null, "data_added_packed": null, "bytes_processed": null,
+            "duration_secs": null, "retries": 0, "file_errors": 0, "error": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn history_strip_is_padded_and_oldest_first() {
+        // Newest first, as from the DB: the failed run is the most recent one.
+        let jobs = vec![job(3, JobStatus::Failed), job(2, JobStatus::Success), job(1, JobStatus::Warning)];
+        let cells = history_from(&jobs, 1);
+        assert_eq!(cells.len(), HISTORY_LEN);
+        let classes: Vec<&str> = cells.iter().map(|c| c.class).collect();
+        assert!(classes[..HISTORY_LEN - 4].iter().all(|c| *c == "none"));
+        assert_eq!(&classes[HISTORY_LEN - 4..], &["warn", "ok", "err", "run"]);
+    }
+
+    #[test]
+    fn relative_times() {
+        let now = Utc::now();
+        let s = |secs: i64| chrono::Duration::seconds(secs);
+        assert_eq!(fmt_rel(now - s(3), now, false), "just now");
+        assert_eq!(fmt_rel(now - s(12), now, false), "12 s ago");
+        assert_eq!(fmt_rel(now - s(7200), now, false), "2 h ago");
+        assert_eq!(fmt_rel(now - s(100_000), now, false), "1 day ago");
+        assert_eq!(fmt_rel(now + s(600), now, true), "in 10 min");
+        assert_eq!(fmt_rel(now - s(600), now, true), "due now");
+        assert_eq!(When::at(None).to_string(), "–");
+        assert!(When::at(Some(now)).to_string().starts_with("<time datetime="));
+    }
 }
+
+/// Sample-data pages for the README screenshots (`docs/screenshots/render.sh`).
+#[cfg(test)]
+#[path = "web_screenshots.rs"]
+mod screenshots;

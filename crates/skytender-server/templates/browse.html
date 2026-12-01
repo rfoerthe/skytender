@@ -14,11 +14,11 @@
 <table class="compact browse">
   <thead><tr><th class="sel"></th><th>Name</th><th class="right">Size</th><th>Modified</th></tr></thead>
   <tbody>
-  {% if path != "/" %}<tr><td></td><td><a href="?path={{ parent|urlencode }}">⬆︎ ..</a></td><td></td><td></td></tr>{% endif %}
+  {% if path != "/" %}<tr><td></td><td><a href="?path={{ parent|urlencode }}"><svg class="i"><use href="#i-folder"/></svg>..</a></td><td></td><td></td></tr>{% endif %}
   {% for e in entries %}
     <tr>
       <td class="sel"><input type="checkbox" name="sel" value="{{ e.path }}"></td>
-      <td>{% if e.is_dir %}<a href="?path={{ e.path|urlencode }}">📁 {{ e.name }}/</a>{% else %}📄 {{ e.name }}{% endif %}</td>
+      <td>{% if e.is_dir %}<a href="?path={{ e.path|urlencode }}"><svg class="i"><use href="#i-folder"/></svg>{{ e.name }}/</a>{% else %}<span class="file"><svg class="i"><use href="#i-file"/></svg>{{ e.name }}</span>{% endif %}</td>
       <td class="right">{{ e.size }}</td><td class="muted">{{ e.mtime }}</td>
     </tr>
   {% endfor %}

@@ -518,6 +518,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// All runs of all nodes that started at or after `since`.
+    pub fn jobs_since(&self, since: DateTime<Utc>) -> Result<Vec<JobRecord>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT body FROM jobs WHERE started_at >= ?1")?;
+        let rows = st.query_map(params![ts(since)], |r| from_json(&r.get::<_, String>(0)?))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// One page of a Node's runs, newest first.
     pub fn jobs_page(&self, node: &str, limit: usize, offset: usize) -> Result<Vec<JobRecord>> {
         let c = self.c();

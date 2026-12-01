@@ -11,6 +11,6 @@
   <label class="check"><input type="checkbox" name="default_excludes" {% if default_excludes %}checked{% endif %}> Default OS excludes (caches, trash, /proc …)</label>
   <label class="check"><input type="checkbox" name="exclude_caches" {% if exclude_caches %}checked{% endif %}> Skip directories containing CACHEDIR.TAG</label>
   <label class="check"><input type="checkbox" name="one_file_system" {% if one_file_system %}checked{% endif %}> Stay on one file system (no mounts)</label>
-  <div><button>Save</button> <a href="/nodes/{{ node_id }}">Cancel</a></div>
+  <div class="form-actions"><button>Save</button> <a class="button ghost" href="/nodes/{{ node_id }}">Cancel</a></div>
 </form>
 {% endblock %}

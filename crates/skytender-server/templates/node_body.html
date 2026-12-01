@@ -2,15 +2,19 @@
 <section>
   <h2>Running now</h2>
   {% for r in node.running %}
-  <div class="run big"><strong>{{ r.plan }}</strong> → {{ r.target }}{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
-    <progress max="100" value="{{ r.percent }}"></progress> <span>{{ r.percent }}% read</span> <span class="muted">{{ r.detail }}</span></div>
+  <div class="run big"><span class="dot run"></span><span><strong>{{ r.plan }}</strong> → {{ r.target }}</span>{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
+    <progress max="100" value="{{ r.percent }}"></progress> <span class="num">{{ r.percent }} % read</span> <span class="muted">{{ r.detail }}</span></div>
   {% endfor %}
 </section>
 {% endif %}
 
 <section>
-  <h2>Plans <a class="button small" href="/nodes/{{ node.id }}/plans/new">+ Plan</a></h2>
-  {% if plans.is_empty() %}<p class="muted">No plans yet.</p>{% else %}
+  <h2>Plans <a class="button small secondary" href="/nodes/{{ node.id }}/plans/new"><svg class="i"><use href="#i-plus"/></svg>Plan</a></h2>
+  {% if plans.is_empty() %}
+  <div class="empty"><svg class="i"><use href="#i-clock"/></svg><strong>No backup plans yet</strong>
+    <p>A plan says which source is backed up to which target, and when. It needs a source on this node (below) and a target.</p>
+    <a class="button" href="/nodes/{{ node.id }}/plans/new"><svg class="i"><use href="#i-plus"/></svg>Create a plan</a></div>
+  {% else %}
   <table>
     <thead><tr><th>Plan</th><th>What → Where</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
     <tbody>
@@ -20,12 +24,13 @@
         <td>{{ p.source }} → {{ p.target }}</td>
         <td>{{ p.schedule }}{% if !p.conditions.is_empty() %}<br><span class="muted">{{ p.conditions }}</span>{% endif %}</td>
         <td>{{ p.last_success }}</td>
-        <td><span class="badge {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
+        <td><span class="dot {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
         <td>{{ p.next_due }}</td>
-        <td class="right">
-          <button class="small" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML">Back up now</button>
-          <a href="/nodes/{{ node.id }}/plans/{{ p.name }}">Edit</a>
-          <form method="post" action="/nodes/{{ node.id }}/plans/{{ p.name }}/delete" class="inline" onsubmit="return confirm('Delete plan {{ p.name }}? The repo and snapshots are kept.')"><button class="link danger">Delete</button></form>
+        <td class="actions-cell">
+          <button class="small secondary" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML"><svg class="i"><use href="#i-play"/></svg>Back up now</button>
+          <a class="button small ghost" href="/nodes/{{ node.id }}/plans/{{ p.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+          <form method="post" action="/nodes/{{ node.id }}/plans/{{ p.name }}/delete" class="inline"
+            data-confirm="The plan stops running on the node. The repo and its snapshots are kept." data-confirm-title="Delete plan {{ p.name }}?" data-confirm-ok="Delete plan"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form>
         </td>
       </tr>
     {% endfor %}
@@ -38,7 +43,7 @@
 <section>
   <h2>Maintenance &amp; Snapshots</h2>
   <p class="muted">Browse and restore snapshots:
-    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots">{{ t }}</a> {% endfor %}</p>
+    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
   {% if !maint.is_empty() %}
   <table class="compact">
     <thead><tr><th>Target</th><th>Task</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
@@ -46,9 +51,9 @@
     {% for m in maint %}
       <tr>
         <td>{{ m.target }}</td><td>{{ m.label }}</td><td>{{ m.schedule }}</td><td>{{ m.last_success }}</td>
-        <td><span class="badge {{ m.status_class }}">{{ m.status }}</span>{% if !m.note.is_empty() %}<br><span class="muted">{{ m.note }}</span>{% endif %}</td>
+        <td><span class="dot {{ m.status_class }}">{{ m.status }}</span>{% if !m.note.is_empty() %}<br><span class="muted">{{ m.note }}</span>{% endif %}</td>
         <td>{{ m.next_due }}</td>
-        <td class="right"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>
+        <td class="actions-cell"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>
       </tr>
     {% endfor %}
     </tbody>
@@ -60,14 +65,17 @@
 <section>
   <h2>Recent runs</h2>
   <input type="hidden" id="runs-page" name="runs_page" value="{{ runs_page }}">
-  {% if jobs.is_empty() %}<p class="muted">No runs reported yet.</p>{% else %}
+  {% if jobs.is_empty() %}
+  <div class="empty"><svg class="i"><use href="#i-inbox"/></svg><strong>No runs yet</strong>
+    <p>Runs show up here once a plan has run on the node – on its schedule, or right away with “Back up now”.</p></div>
+  {% else %}
   <table class="compact">
     <thead><tr><th>#</th><th>Plan</th><th>Trigger</th><th>Start</th><th>Duration</th><th>Status</th><th class="right">New</th><th class="right">Upload</th><th class="right">Mbit/s</th><th class="right">Retries</th><th>Snapshot</th></tr></thead>
     <tbody>
     {% for j in jobs %}
       <tr>
         <td class="muted">{{ j.id }}</td><td>{{ j.plan }}</td><td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
-        <td><span class="badge {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details">▸</button>{% endif %}</td>
+        <td><span class="dot {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details">▸</button>{% endif %}</td>
         <td class="right">{{ j.new_files }}</td><td class="right">{{ j.uploaded }}</td><td class="right">{{ j.mbit }}</td><td class="right">{{ j.retries }}</td>
         <td><code>{{ j.snapshot }}</code></td>
       </tr>
@@ -89,6 +97,6 @@
 <section>
   <h2><button type="button" class="link toggle section" data-toggle="events" aria-expanded="false" title="Show/hide events">▸</button>Events</h2>
   <ul class="events" data-toggled="events" hidden>
-  {% for e in events %}<li><span class="muted">{{ e.time }}</span> {{ e.text }}</li>{% endfor %}
+  {% for e in events %}<li><span class="muted">{{ e.time }}</span> <span>{{ e.text }}</span></li>{% else %}<li class="muted">No events reported yet.</li>{% endfor %}
   </ul>
 </section>

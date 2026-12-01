@@ -20,6 +20,10 @@ Scheduling and monitoring happen in a web UI: What? When? Where to?
 [Security](#security) ·
 [Development](#development)
 
+<br>
+
+<img src="docs/screenshots/dashboard.png" alt="Skytender dashboard: key figures, an alert, four nodes with their run history and one agent awaiting approval" width="900">
+
 </div>
 
 ---
@@ -56,7 +60,7 @@ is down or the laptop is on the road.
 
 ### Server and web UI
 
-- **Overview:** alerts, all Nodes with reachability, Plan summary and running backups with progress.
+- **Overview:** key figures (Nodes online, healthy Plans, data uploaded in the last 24 h, oldest last success), alerts, and all Nodes with reachability, Plan summary, a strip of their last 14 runs and running backups with progress.
 - **Node page:**
   - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left")
   - "Back up now"
@@ -65,6 +69,18 @@ is down or the laptop is on the road.
 - **Forms** for Targets, Sources and Plans. Invalid input such as a malformed cron expression never reaches the Node.
 - **Central rclone.conf:** upload it under "Targets" (file or text) and view it with tokens and passwords hidden. The server stores it encrypted and distributes it to all Nodes; the page shows which remotes the Targets use and which Node has the current version. For OAuth tokens with a refresh token (kDrive), the server renews them itself and distributes only the valid access token – all Nodes share one token without locking each other out.
 - **Existing configuration is preserved:** When pairing, the server adopts the Plans already configured locally on an agent.
+- **Look and feel:** light and dark theme (switch in the sidebar; without a choice it follows the system), relative times with the exact time on hover, confirmation dialogs that say what happens to the data, and toasts for results.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/node.png" alt="Node page with a running backup, Plans, maintenance tasks and recent runs"></td>
+    <td width="50%"><img src="docs/screenshots/target.png" alt="Target form with the maintenance schedules explained in plain language"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Node page: running backup, Plans, maintenance, recent runs</sub></td>
+    <td align="center"><sub>Target with its maintenance schedules</sub></td>
+  </tr>
+</table>
 
 ### Maintenance and Restore
 
@@ -73,6 +89,8 @@ is down or the laptop is on the road.
 | Prune | Sundays 05:00 | `forget` per Plan with its retention (7/4/12/3), then `prune` |
 | Check | Wednesdays 06:00 | `check` |
 | Data check | 1st of the month 07:00 | `check --read-data-subset=5%` |
+
+<p align="center"><img src="docs/screenshots/restore.png" alt="Snapshot browser: select files and folders and choose where to restore them" width="760"></p>
 
 By default, Restore writes to a new folder under `/var/tmp/skytender-restore`, so nothing gets overwritten. Alternatively you can restore to a directory of your choice or to the original location. For existing files there are four modes: never, if newer, if changed, always overwrite.
 
@@ -83,6 +101,14 @@ By default, Restore writes to a new folder under `/var/tmp/skytender-restore`, s
 - **Without a database:** A server with nothing but the CA rebuilds all Targets, Sources and Plans from the agents.
 - **Emergency kit:** Repo passwords and rclone configurations of all Nodes, encrypted. `skytender kit open` displays them even without a server, along with instructions for plain restic.
 - **Mail from the agent:** If an agent can't reach an active server for a long time and its backups fail, it reports in by email itself.
+
+All of this lives on the **Settings** page: the server's role (with "Promote" on a standby), the emergency kit with the Nodes whose repo passwords it contains, the fleet bundle with instructions for moving the server or setting up a standby, the SMTP settings with a test email, the server's identity (ID, fleet CA, epoch, data directory) and the alert history.
+
+<details>
+<summary>Screenshot of the Settings page</summary>
+<br>
+<p align="center"><img src="docs/screenshots/settings.png" alt="Settings page: server role, emergency kit, fleet bundle, email alerts, server identity and alert history" width="760"></p>
+</details>
 
 ### Alerts (email)
 
@@ -268,6 +294,10 @@ cargo run -- agent -c /tmp/cb/agent.toml init
 cargo run -- agent -c /tmp/cb/agent.toml run
 cargo run -- server init --data /tmp/cb-server && cargo run -- server run --data /tmp/cb-server --listen 127.0.0.1:8443
 ```
+
+The screenshots in this README are rendered from the real templates with invented sample
+data; after changing the web UI, regenerate them with `docs/screenshots/render.sh`
+(needs Google Chrome).
 
 `SKYTENDER_LOG=debug` makes the output more verbose. `SKYTENDER_CERT_RENEW_DAYS` raises the
 threshold for renewing agent certificates (default 60 days) for testing.

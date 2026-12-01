@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Settings – Skytender{% endblock %}
 {% block content %}
-<h1>Settings</h1>
+<div class="ph"><div><h1>Settings</h1><p class="muted">Server role, recovery material, email alerts</p></div></div>
 {% include "flash.html" %}
 <section class="card">
   <h2>Server role: {{ mode }}</h2>
@@ -10,7 +10,8 @@
   {% endif %}
   {% if !fenced_by.is_empty() %}<p class="flash warn">Agents know epoch {{ fenced_by }} – another server has taken over. Either shut this server down or set it up again as a standby (import a bundle from the active server).</p>{% endif %}
   {% if passive %}
-  <form method="post" action="/settings/promote" onsubmit="return confirm('Make this server the active server? The epoch is incremented; the agents will reject an old server that is still running.')">
+  <form method="post" action="/settings/promote"
+    data-confirm="The epoch is incremented. From then on the agents reject an old server that is still running." data-confirm-title="Make this server active?" data-confirm-ok="Promote" data-confirm-kind="primary">
     <button>Promote: make this server active</button>
   </form>
   <p class="muted">Only do this if the previous active server has failed or is being replaced.</p>
@@ -102,7 +103,10 @@
 
 <section>
   <h2>Alert history</h2>
-  {% if recent_alerts.is_empty() %}<p class="muted">No alerts.</p>{% else %}
+  {% if recent_alerts.is_empty() %}
+  <div class="empty"><svg class="i"><use href="#i-check"/></svg><strong>No alerts so far</strong>
+    <p>Failed backups, unreachable nodes and expiring tokens are listed here and sent by email.</p></div>
+  {% else %}
   <table class="compact">
     <thead><tr><th>Since</th><th>State</th><th>Node</th><th>Message</th></tr></thead>
     <tbody>{% for (t, s, n, m) in recent_alerts %}<tr><td>{{ t }}</td><td>{{ s }}</td><td>{{ n }}</td><td>{{ m }}</td></tr>{% endfor %}</tbody>
