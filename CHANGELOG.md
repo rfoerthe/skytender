@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-01
+
+### Summary
+A redesigned web UI. A sidebar replaces the top navigation, the dashboard opens with key
+figures and shows every node's last 14 runs at a glance, and a switch in the sidebar changes
+between a light and a dark theme. Deleting asks in a dialog that says what happens to the
+data, results appear as toasts, and times read "12 s ago" with the exact time on hover. Only
+the server changed, so it is enough to update the machine that runs the server; agents of
+0.5.0 keep working with it unchanged.
+
 ### Changed
 - **New web UI design:** The web UI has a sidebar for navigation and calmer tables with status dots, icons and consistent buttons. A switch at the bottom of the sidebar changes between the light and dark theme; the choice is kept in the browser, and without one the theme follows the system setting. The login and error pages are now centered cards.
 - **Dashboard key figures:** Four tiles at the top of the dashboard show the nodes online, healthy plans, data uploaded in the last 24 hours and the oldest last successful backup.
@@ -189,5 +199,6 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/rfoerthe/skytender/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rfoerthe/skytender/releases/tag/v0.5.0
