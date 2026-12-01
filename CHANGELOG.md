@@ -4,7 +4,16 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## [Unreleased]
+
+## [0.5.0] - 2026-12-01
+
+### Summary
+First release under the new name: cbackup is now Skytender, and the whole application is
+in English. The packages replace an existing cbackup installation and migrate it in place,
+so all pairings, plans and repo passwords are kept. Agents and server can be updated one by
+one. On macOS, Full Disk Access has to be granted again afterwards. Versions
+up to 0.4.0 were released as cbackup.
 
 ### Changed
 - **cbackup is now Skytender:** The program, packages and services are renamed. The binary is `skytender` (e.g. `skytender agent status`), the packages are `skytender`, the services `skytender-agent`/`skytender-server` (macOS: `de.skytender.agent`/`de.skytender.server`), the server's system user is `skytender`, and environment variables start with `SKYTENDER_` instead of `CBACKUP_`. Configuration and data move to `/etc/skytender`, `/var/lib/skytender` and `/var/lib/skytender-server` (macOS: `/Library/Application Support/skytender*`, logs in `/Library/Logs/skytender`). Emergency kits and fleet bundles are now saved as `.stkit`/`.stbundle`; files with the old extensions still open. The repository has moved to [rfoerthe/skytender](https://github.com/rfoerthe/skytender).
@@ -15,7 +24,7 @@ All notable changes to this project are documented here. The format is based on
 ### Fixed
 - **Debian: no false "restic is missing" warning:** Installing the package no longer claims restic is missing when it is installed in `/usr/local/bin`, where the agent finds it.
 
-## 0.4.0 - 2026-12-01
+## [0.4.0] - 2026-12-01
 
 ### Summary
 A tidier web UI: on the Node page, error messages and events are collapsed, runs can be
@@ -30,7 +39,7 @@ needs to be updated; 0.3.x agents keep running unchanged.
 - **Collapsible "Events":** This section on the Node page is collapsed by default and can be expanded and collapsed via the arrow in front of the heading.
 - **The web UI's CSS and JavaScript** are served with a content hash in the URL (`/static/app.js?v=…`) and with an ETag. After an update the browser loads the new files immediately instead of using the old ones from its cache for up to an hour.
 
-## 0.3.1 - 2026-11-30
+## [0.3.1] - 2026-11-30
 
 ### Summary
 Server bug fix: the alert for an OAuth token that can't be renewed didn't stay open.
@@ -39,7 +48,7 @@ Server bug fix: the alert for an OAuth token that can't be renewed didn't stay o
 ### Fixed
 - **Alert for a token that can't be renewed:** The periodic alert evaluation immediately cleared the alert "Token for rclone remote … could not be renewed"; now it stays open until renewal succeeds or a new token has been put in place.
 
-## 0.3.0 - 2026-11-30
+## [0.3.0] - 2026-11-30
 
 ### Summary
 kDrive and other OAuth providers with rotating refresh tokens now work with the central
@@ -60,7 +69,7 @@ updated; rclone must be installed on the server.
 - If the central token expires on a Node that has no contact with the server, the job fails with a clear message instead of rclone's advice to run `rclone config reconnect`.
 - With a central configuration, a Node's emergency kit contains the server's version of it instead of the file with the short-lived tokens (otherwise the server would fetch the secrets again every 75 minutes).
 
-## 0.2.1 - 2026-11-30
+## [0.2.1] - 2026-11-30
 
 ### Summary
 Bug fix for the update from 0.1.x: agents that had discarded the central `rclone.conf` before
@@ -70,7 +79,7 @@ agents don't need to be updated.
 ### Fixed
 - **rclone.conf after an agent update:** If a 0.1.x agent had already accepted the configuration including the central `rclone.conf` (discarding the `rclone.conf` in the process), it didn't get it delivered again after updating to 0.2.0 – the web UI showed "Agent too old". For agents from 0.2.0 on, the server now also compares the checksum of the `rclone.conf` and pushes again if it differs; "Agent too old" is now based on the agent version that is reported.
 
-## 0.2.0 - 2026-11-30
+## [0.2.0] - 2026-11-30
 
 ### Summary
 The rclone configuration can now be uploaded centrally in the web UI; the server distributes
@@ -101,7 +110,7 @@ clearer messages when the rclone configuration or macOS access permissions are m
 - Agent: `cbackup agent reload` now re-detects the rclone remotes immediately; previously the server could take up to 5 minutes to notice a newly placed `rclone.conf`.
 - Agent: The warning "File(s) not readable" lists each path only once. On macOS, for "operation not permitted", it includes a hint about Full Disk Access.
 
-## 0.1.0 - 2026-11-29
+## [0.1.0] - 2026-11-29
 
 ### Summary
 First release: agents on macOS and Linux back up selected directories with restic via
@@ -168,3 +177,6 @@ a different Node through the UI.
 
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
+
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/rfoerthe/skytender/releases/tag/v0.5.0
