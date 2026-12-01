@@ -5,7 +5,11 @@
   <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add target</a></div>
 {% include "flash.html" %}
 <p class="muted">A target is an rclone remote. Each node gets its own restic repo there at <code>&lt;base path&gt;/&lt;node ID&gt;</code>. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
-{% if targets.is_empty() %}<p class="muted">No targets yet.</p>{% else %}
+{% if targets.is_empty() %}
+<div class="empty"><svg class="i"><use href="#i-cloud"/></svg><strong>No targets yet</strong>
+  <p>A target is the cloud storage the nodes back up to. Upload your rclone.conf below first, then add a target for one of its remotes.</p>
+  <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add a target</a></div>
+{% else %}
 <table>
   <thead><tr><th>Name</th><th>rclone remote</th><th>Base path</th><th class="right">Connections</th><th>Maintenance</th><th class="right">Plans</th><th></th></tr></thead>
   <tbody>
@@ -15,8 +19,9 @@
       <td class="right">{{ t.connections }}</td>
       <td class="muted">{% if let Some(c) = t.maintenance.prune %}Clean up <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.check %}Check <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.verify %}Data {{ t.maintenance.verify_subset }} <code>{{ c }}</code>{% endif %}</td>
       <td class="right">{{ n }}</td>
-      <td class="right"><a href="/targets/{{ t.name }}">Edit</a>
-        <form method="post" action="/targets/{{ t.name }}/delete" class="inline" onsubmit="return confirm('Delete target {{ t.name }}?')"><button class="link danger">Delete</button></form></td>
+      <td class="actions-cell"><a class="button small ghost" href="/targets/{{ t.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+        <form method="post" action="/targets/{{ t.name }}/delete" class="inline"
+          data-confirm="The data in the cloud storage stays untouched." data-confirm-title="Delete target {{ t.name }}?" data-confirm-ok="Delete target"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form></td>
     </tr>
   {% endfor %}
   </tbody>
@@ -36,7 +41,7 @@
   <h3>Tokens refreshed by the server</h3>
   <table class="compact">
     <thead><tr><th>Remote</th><th>State</th><th></th></tr></thead>
-    <tbody>{% for (name, kind, label, class, detail) in r.tokens %}<tr><td><code>{{ name }}:</code> <span class="muted">{{ kind }}</span></td><td><span class="badge {{ class }}">{{ label }}</span></td><td class="muted">{{ detail }}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for (name, kind, label, class, detail) in r.tokens %}<tr><td><code>{{ name }}:</code> <span class="muted">{{ kind }}</span></td><td><span class="dot {{ class }}">{{ label }}</span></td><td class="muted">{{ detail }}</td></tr>{% endfor %}</tbody>
   </table>
   {% endif %}
   <details{% if r.token_error %} open{% endif %}>
@@ -49,7 +54,7 @@
     </form>
   </details>
   {% if !r.nodes.is_empty() %}
-  <p class="muted">Distribution: {% for (n, label, class) in r.nodes %}{{ n }} <span class="badge {{ class }}">{{ label }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</p>
+  <p class="muted">Distribution: {% for (n, label, class) in r.nodes %}{{ n }} <span class="dot {{ class }}">{{ label }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</p>
   {% endif %}
   <details{% if reveal %} open{% endif %}>
     <summary>Show contents {% if reveal %}(plain text – <a href="/targets#rclone">hide secrets</a>){% else %}(tokens and passwords hidden – <a href="/targets?reveal=1#rclone">show plain text</a>){% endif %}</summary>
@@ -64,8 +69,9 @@
     <div><button>{% if rclone.is_some() %}Replace and distribute{% else %}Upload and distribute{% endif %}</button></div>
   </form>
   {% if rclone.is_some() %}
-  <form method="post" action="/targets/rclone/delete" onsubmit="return confirm('Remove the central rclone.conf? The nodes delete their copy and go back to their local rclone configuration.')">
-    <button class="link danger">Remove central rclone.conf</button>
+  <form method="post" action="/targets/rclone/delete"
+    data-confirm="The nodes delete their copy and go back to their local rclone configuration." data-confirm-title="Remove the central rclone.conf?" data-confirm-ok="Remove">
+    <button class="danger"><svg class="i"><use href="#i-trash"/></svg>Remove central rclone.conf</button>
   </form>
   {% endif %}
 </section>

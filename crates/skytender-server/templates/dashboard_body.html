@@ -1,6 +1,6 @@
 {% macro forget(n) %}<form method="post" action="/nodes/{{ n.id }}/forget" class="inline"
-  onsubmit="return confirm('Remove node from the list? If the agent keeps announcing itself on the LAN, it will reappear.')">
-  <button class="link danger">Forget</button></form>{% endmacro %}
+  data-confirm="The node disappears from the list. If its agent keeps announcing itself on the LAN, it shows up again." data-confirm-title="Forget {{ n.name }}?" data-confirm-ok="Forget">
+  <button class="small danger"><svg class="i"><use href="#i-x"/></svg>Forget</button></form>{% endmacro %}
 
 <div class="kpis">
   <div class="kpi"><div class="l"><svg class="i"><use href="#i-server"/></svg>Nodes online</div>
@@ -36,7 +36,8 @@
 <section>
   <h2>Nodes {% if !paired.is_empty() %}<span class="sub">{{ paired.len() }}</span>{% endif %}</h2>
   {% if paired.is_empty() %}
-  <div class="empty">No paired nodes yet. Agents on the LAN show up below under “Awaiting approval”.</div>
+  <div class="empty"><svg class="i"><use href="#i-server"/></svg><strong>No paired nodes yet</strong>
+    <p>Install the Skytender agent on a machine in this network. It announces itself and appears below under “Awaiting approval”, where you pair it with its pairing code.</p></div>
   {% else %}
   <table>
     <thead><tr><th>Node</th><th>Status</th><th>Plans</th><th title="Oldest left, newest right">Last {{ paired[0].history.len() }} runs</th><th>Configuration</th><th>Running now</th></tr></thead>
@@ -52,7 +53,7 @@
           {% if n.plans_bad > 0 %}<span class="badge err">{{ n.plans_bad }} failed</span>{% endif %}
           <span class="sub">of {{ n.plans_total }}</span>{% endif %}</td>
         <td><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}"></i>{% endfor %}</span></td>
-        <td><span class="badge {{ n.sync_class }}">{{ n.sync }}</span></td>
+        <td><span class="dot {{ n.sync_class }}">{{ n.sync }}</span></td>
         <td>{% if n.running.is_empty() %}<span class="sub">Idle</span>{% endif %}
           {% for r in n.running %}
           <div class="run"><span class="what">{{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}
@@ -82,7 +83,7 @@
         <td><form method="post" action="/nodes/{{ n.id }}/pair" class="inline">
           <input name="code" placeholder="ABCD-EFGH" size="10" required autocomplete="off">
           <button>Pair</button></form></td>
-        <td class="right">{% call forget(n) %}{% endcall %}</td>
+        <td class="actions-cell">{% call forget(n) %}{% endcall %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -100,7 +101,7 @@
       <tr class="middle"><td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
           <div><strong>{{ n.name }}</strong><div class="sub">{{ n.os }}</div></div></div></td>
         <td>{{ n.addr }}</td><td><code>{{ n.fleet }}</code></td><td>{{ n.seen }}</td>
-        <td class="right">{% call forget(n) %}{% endcall %}</td></tr>
+        <td class="actions-cell">{% call forget(n) %}{% endcall %}</td></tr>
     {% endfor %}
     </tbody>
   </table>

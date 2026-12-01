@@ -103,6 +103,11 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+/// A notification for htmx responses; app.js moves it into the toast stack.
+fn toast(class: &str, escaped_msg: &str) -> Response {
+    Html(format!(r#"<div class="toast {class}" role="status">{escaped_msg}</div>"#)).into_response()
+}
+
 fn back(path: &str, ok: Option<&str>, err: Option<&str>) -> Response {
     let mut url = path.to_string();
     let sep = if url.contains('?') { '&' } else { '?' };
@@ -142,7 +147,7 @@ async fn require_login(AxState(st): AxState<State>, req: Request, next: Next) ->
             {
                 let msg = format!("This server is {} – make changes on the active server", st.mode().label());
                 if req.headers().contains_key("hx-request") {
-                    return Html(format!(r#"<div class="flash err">{msg}</div>"#)).into_response();
+                    return toast("err", &msg);
                 }
                 return back("/settings", None, Some(&msg));
             }
@@ -189,6 +194,59 @@ fn fmt_secs(s: u64) -> String {
     }
 }
 
+/// A point in time for the UI: rendered as a relative time ("12 s ago", "in 3 h") inside a
+/// `<time>` element whose tooltip shows the exact local time. The output is HTML (it only
+/// contains formatted numbers), so templates print it without escaping.
+#[derive(Clone, Copy, Default)]
+struct When {
+    t: Option<DateTime<Utc>>,
+    /// A schedule's next run: a time in the past means "due now", not "x ago".
+    next: bool,
+}
+
+impl When {
+    fn at(t: Option<DateTime<Utc>>) -> Self {
+        When { t, next: false }
+    }
+    fn next(t: Option<DateTime<Utc>>) -> Self {
+        When { t, next: true }
+    }
+}
+
+/// Relative description of `t` as seen from `now`.
+fn fmt_rel(t: DateTime<Utc>, now: DateTime<Utc>, next: bool) -> String {
+    let d = (t - now).num_seconds();
+    let unit = |s: i64| match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s / 60),
+        3600..=86_399 => format!("{} h", s / 3600),
+        86_400..=172_799 => "1 day".into(),
+        _ => format!("{} days", s / 86_400),
+    };
+    match d {
+        _ if next && d <= 0 => "due now".into(),
+        -9..=9 => "just now".into(),
+        _ if d < 0 => format!("{} ago", unit(-d)),
+        _ => format!("in {}", unit(d)),
+    }
+}
+
+impl std::fmt::Display for When {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(t) = self.t else { return f.write_str("–") };
+        let l = t.with_timezone(&Local);
+        write!(
+            f,
+            r#"<time datetime="{}" title="{}">{}</time>"#,
+            t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            l.format("%a %Y-%m-%d %H:%M:%S"),
+            fmt_rel(t, Utc::now(), self.next)
+        )
+    }
+}
+
+impl askama::filters::HtmlSafe for When {}
+
 fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
     match s {
         Some(JobStatus::Success) => ("ok", "ok"),
@@ -214,7 +272,7 @@ struct NodeView {
     icon: &'static str,
     addr: String,
     online: bool,
-    last_contact: String,
+    last_contact: When,
     error: String,
     sync: String,
     sync_class: &'static str,
@@ -266,10 +324,10 @@ struct PlanView {
     target: String,
     schedule: String,
     conditions: String,
-    last_success: String,
+    last_success: When,
     status: &'static str,
     status_class: &'static str,
-    next_due: String,
+    next_due: When,
     note: String,
     enabled: bool,
 }
@@ -278,7 +336,7 @@ struct JobView {
     id: i64,
     plan: String,
     trigger: String,
-    start: String,
+    start: When,
     duration: String,
     status: &'static str,
     status_class: &'static str,
@@ -296,15 +354,15 @@ struct MaintView {
     label: &'static str,
     target: String,
     schedule: String,
-    last_success: String,
+    last_success: When,
     status: &'static str,
     status_class: &'static str,
-    next_due: String,
+    next_due: When,
     note: String,
 }
 
 struct EventView {
-    time: String,
+    time: When,
     text: String,
 }
 
@@ -313,7 +371,7 @@ struct AlertView {
     node_id: String,
     node: String,
     message: String,
-    since: String,
+    since: When,
 }
 
 struct SimpleNode {
@@ -322,7 +380,7 @@ struct SimpleNode {
     os: String,
     icon: &'static str,
     addr: String,
-    seen: String,
+    seen: When,
     fleet: String,
 }
 
@@ -360,7 +418,7 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         icon: os_icon(&n.os),
         addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
         online: online(n),
-        last_contact: fmt_ago(n.last_contact),
+        last_contact: When::at(n.last_contact),
         error: n.last_error.clone().unwrap_or_default(),
         sync,
         sync_class,
@@ -531,10 +589,10 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
             target: p.target.clone(),
             schedule: p.schedule.describe(),
             conditions: p.conditions.describe(),
-            last_success: fmt_time(ps.and_then(|x| x.last_success)),
+            last_success: When::at(ps.and_then(|x| x.last_success)),
             status: label,
             status_class: class,
-            next_due: fmt_time(ps.and_then(|x| x.next_due)),
+            next_due: When::next(ps.and_then(|x| x.next_due)),
             note: note.join(", "),
             enabled: p.enabled,
         });
@@ -563,10 +621,10 @@ fn maint_views(n: &NodeRow) -> Vec<MaintView> {
                 label: t.kind.label(),
                 target: t.target.clone(),
                 schedule: t.schedule.clone(),
-                last_success: fmt_time(t.last_success),
+                last_success: When::at(t.last_success),
                 status,
                 status_class,
-                next_due: fmt_time(t.next_due),
+                next_due: When::next(t.next_due),
                 note: note.join(", "),
             }
         })
@@ -592,7 +650,7 @@ fn job_view(j: &JobRecord) -> JobView {
         id: j.id,
         plan: if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} · {}", j.kind.label(), j.target) },
         trigger: format!("{}{}", trigger_label(j.trigger), if j.initial { " · initial backup" } else { "" }),
-        start: fmt_time(Some(j.started_at)),
+        start: When::at(Some(j.started_at)),
         duration: j.duration_secs.map(|s| fmt_secs(s as u64)).unwrap_or_else(|| "–".into()),
         status,
         status_class,
@@ -638,7 +696,7 @@ fn event_view(e: &Event) -> EventView {
         EventKind::Paired { fleet } => format!("Paired (fleet {fleet})"),
         EventKind::PasswordGenerated { target, path } => format!("Repo password for {target} generated ({path}) – back it up!"),
     };
-    EventView { time: fmt_time(Some(e.ts)), text }
+    EventView { time: When::at(Some(e.ts)), text }
 }
 
 fn alert_views(st: &State) -> Vec<AlertView> {
@@ -653,7 +711,7 @@ fn alert_views(st: &State) -> Vec<AlertView> {
             node: a.node_id.as_ref().and_then(|i| names.get(i).cloned()).unwrap_or_default(),
             node_id: a.node_id.unwrap_or_default(),
             message: a.message,
-            since: fmt_ago(Some(a.raised_at)),
+            since: When::at(Some(a.raised_at)),
         })
         .collect()
 }
@@ -935,7 +993,7 @@ fn dashboard_body(st: &State) -> WebResult<String> {
         os: n.os.clone(),
         icon: os_icon(&n.os),
         addr: n.addrs.join(", "),
-        seen: fmt_ago(n.last_seen),
+        seen: When::at(n.last_seen),
         fleet: n.fleet.clone(),
     };
     let paired_rows: Vec<&NodeRow> = nodes.iter().filter(|n| n.state == NodeState::Paired).collect();
@@ -1066,7 +1124,7 @@ async fn plan_run(AxState(st): AxState<State>, Path((id, name)): Path<(String, S
     };
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
-    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+    Ok(toast(class, &msg))
 }
 
 // ------------------------------------------------------------------ Validation
@@ -1797,13 +1855,13 @@ async fn maintenance_run(
     };
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
-    Ok(Html(format!(r#"<div class="flash {class}">{msg}</div>"#)).into_response())
+    Ok(toast(class, &msg))
 }
 
 struct SnapView {
     id: String,
     short_id: String,
-    time: String,
+    time: When,
     plan: String,
     paths: Vec<String>,
     size: String,
@@ -1831,7 +1889,7 @@ async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(S
         .into_iter()
         .map(|s| SnapView {
             plan: s.plan().unwrap_or("–").to_string(),
-            time: s.time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string(),
+            time: When::at(Some(s.time)),
             size: s.summary.as_ref().map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_else(|| "–".into()),
             files: s.summary.as_ref().map(|x| x.total_files_processed.to_string()).unwrap_or_else(|| "–".into()),
             id: s.id,
@@ -2053,7 +2111,7 @@ mod tests {
             os: "macos".into(),
             icon: "laptop",
             addr: "192.0.2.2".into(),
-            seen: "1 min ago".into(),
+            seen: When::default(),
             fleet: "00f382f1aba50257".into(),
         }
     }
@@ -2088,5 +2146,19 @@ mod tests {
         let classes: Vec<&str> = cells.iter().map(|c| c.class).collect();
         assert!(classes[..HISTORY_LEN - 4].iter().all(|c| *c == "none"));
         assert_eq!(&classes[HISTORY_LEN - 4..], &["warn", "ok", "err", "run"]);
+    }
+
+    #[test]
+    fn relative_times() {
+        let now = Utc::now();
+        let s = |secs: i64| chrono::Duration::seconds(secs);
+        assert_eq!(fmt_rel(now - s(3), now, false), "just now");
+        assert_eq!(fmt_rel(now - s(12), now, false), "12 s ago");
+        assert_eq!(fmt_rel(now - s(7200), now, false), "2 h ago");
+        assert_eq!(fmt_rel(now - s(100_000), now, false), "1 day ago");
+        assert_eq!(fmt_rel(now + s(600), now, true), "in 10 min");
+        assert_eq!(fmt_rel(now - s(600), now, true), "due now");
+        assert_eq!(When::at(None).to_string(), "–");
+        assert!(When::at(Some(now)).to_string().starts_with("<time datetime="));
     }
 }

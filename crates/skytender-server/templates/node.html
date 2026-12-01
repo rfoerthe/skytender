@@ -28,7 +28,7 @@
 {% else %}
 
 <div class="actions">
-  <span class="badge {{ node.sync_class }}">Configuration: {{ node.sync }}</span>
+  <span class="dot {{ node.sync_class }}">Configuration {{ node.sync }}</span>
   {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
 </div>
 
@@ -38,7 +38,11 @@
 
 <section>
   <h2>Sources <a class="button small secondary" href="/nodes/{{ node.id }}/sources/new"><svg class="i"><use href="#i-plus"/></svg>Source</a></h2>
-  {% if sources.is_empty() %}<p class="muted">No sources yet.</p>{% else %}
+  {% if sources.is_empty() %}
+  <div class="empty"><svg class="i"><use href="#i-folder"/></svg><strong>No sources yet</strong>
+    <p>A source is a set of folders on this node that plans back up, with optional excludes.</p>
+    <a class="button" href="/nodes/{{ node.id }}/sources/new"><svg class="i"><use href="#i-plus"/></svg>Add a source</a></div>
+  {% else %}
   <table>
     <thead><tr><th>Name</th><th>Paths</th><th>Excludes</th><th>Options</th><th></th></tr></thead>
     <tbody>
@@ -48,8 +52,9 @@
         <td>{% for p in s.paths %}<code>{{ p }}</code><br>{% endfor %}</td>
         <td>{% for e in s.excludes %}<code>{{ e }}</code><br>{% endfor %}</td>
         <td class="muted">{% if s.default_excludes %}OS excludes {% endif %}{% if s.exclude_caches %}CACHEDIR.TAG {% endif %}{% if s.one_file_system %}one file system{% endif %}</td>
-        <td class="right"><a href="/nodes/{{ node.id }}/sources/{{ s.name }}">Edit</a>
-          <form method="post" action="/nodes/{{ node.id }}/sources/{{ s.name }}/delete" class="inline" onsubmit="return confirm('Delete source {{ s.name }}?')"><button class="link danger">Delete</button></form></td>
+        <td class="actions-cell"><a class="button small ghost" href="/nodes/{{ node.id }}/sources/{{ s.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+          <form method="post" action="/nodes/{{ node.id }}/sources/{{ s.name }}/delete" class="inline"
+            data-confirm="Plans that use this source can no longer run." data-confirm-title="Delete source {{ s.name }}?" data-confirm-ok="Delete source"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form></td>
       </tr>
     {% endfor %}
     </tbody>
@@ -65,8 +70,9 @@
     <div><button>Save</button></div>
   </form>
   <p class="muted">rclone remotes on the node: {% if remotes.is_empty() %}none reported{% else %}{{ remotes }}{% endif %}</p>
-  <form method="post" action="/nodes/{{ node.id }}/forget" onsubmit="return confirm('Remove node from management? Backups on the node keep running.')">
-    <button class="link danger">Forget node</button>
+  <form method="post" action="/nodes/{{ node.id }}/forget"
+    data-confirm="The node is removed from management. Backups on the node keep running with their last configuration." data-confirm-title="Forget {{ node.name }}?" data-confirm-ok="Forget node">
+    <button class="danger"><svg class="i"><use href="#i-trash"/></svg>Forget node</button>
   </form>
 </section>
 {% endif %}
