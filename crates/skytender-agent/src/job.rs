@@ -257,6 +257,33 @@ fn u(v: &serde_json::Value, path: &[&str]) -> u64 {
     path.iter().try_fold(v, |acc, k| acc.get(k)).and_then(|x| x.as_u64()).unwrap_or(0)
 }
 
+/// How often `prune` is repeated when the backend still lists a snapshot that
+/// `forget` just deleted, and how long to wait before each repeat.
+const STALE_LISTING_RETRIES: u32 = 2;
+const STALE_LISTING_DELAY: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Some backends (Internxt) keep listing deleted files for a short while, so a
+/// `prune` right after `forget` can find a snapshot it can no longer load. restic
+/// then stops with "failed loading snapshot … does not exist"; a later run works.
+fn stale_snapshot_listing(run: &restic::JsonRun) -> bool {
+    if run.exit_code != Some(exit::FATAL) {
+        return false;
+    }
+    let text = run.error_text();
+    text.contains("failed loading snapshot") && text.contains("does not exist")
+}
+
+/// Sleeps for `d`; returns `true` early if the job is cancelled meanwhile.
+async fn wait_or_cancel(d: std::time::Duration, cancel: &mut watch::Receiver<bool>) -> bool {
+    if *cancel.borrow() {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(d) => false,
+        Ok(_) = cancel.wait_for(|c| *c) => true,
+    }
+}
+
 /// `forget` for each plan with its retention, then a single `prune`.
 async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
     let repo = spec.repo();
@@ -312,7 +339,26 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
         }
         removed += n;
     }
-    let run = run_unlocking(spec, &repo, &["prune".to_string()], false, |_| {}, cancel).await?;
+    let mut cancel = cancel;
+    let mut attempt = 0;
+    let run = loop {
+        let run = run_unlocking(spec, &repo, &["prune".to_string()], false, |_| {}, cancel.clone()).await?;
+        if attempt == STALE_LISTING_RETRIES || run.cancelled || !stale_snapshot_listing(&run) {
+            break run;
+        }
+        attempt += 1;
+        tracing::warn!(
+            repo = %repo.repository,
+            attempt,
+            "prune saw a snapshot that no longer exists (backend listing lags behind forget) – retrying in {} s",
+            STALE_LISTING_DELAY.as_secs()
+        );
+        if wait_or_cancel(STALE_LISTING_DELAY, &mut cancel).await {
+            let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
+            rec.detail = Some(format!("{removed} snapshot(s) removed, prune interrupted"));
+            return Ok(rec);
+        }
+    };
     let (status, err) = outcome(&run);
     let mut rec = spec.record(status, err.map(|e| format!("prune: {e}")));
     rec.exit_code = run.exit_code;
@@ -644,5 +690,30 @@ remote = "r""#)
         for needle in ["/var/lib/skytender", "/etc/skytender/secrets", "**/node_modules", platform::default_excludes()[0]] {
             assert!(text.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn detects_stale_snapshot_listing() {
+        let run = |code, line: &str| restic::JsonRun {
+            exit_code: Some(code),
+            stderr_tail: vec![line.into()],
+            ..Default::default()
+        };
+        let stale = "Fatal: failed loading snapshot: failed to load snapshot 54799d84: <snapshot/54799d842a> does not exist";
+        assert!(stale_snapshot_listing(&run(exit::FATAL, stale)));
+        assert!(!stale_snapshot_listing(&run(exit::LOCKED, stale)));
+        assert!(!stale_snapshot_listing(&run(exit::FATAL, "Fatal: pack 7a4d: does not exist")));
+        assert!(!stale_snapshot_listing(&run(exit::OK, "")));
+    }
+
+    #[tokio::test]
+    async fn wait_or_cancel_stops_early() {
+        let (tx, mut rx) = watch::channel(false);
+        tokio::spawn(async move { tx.send(true) });
+        let t = std::time::Instant::now();
+        assert!(wait_or_cancel(std::time::Duration::from_secs(30), &mut rx).await);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+        let (_tx, mut rx) = watch::channel(false);
+        assert!(!wait_or_cancel(std::time::Duration::from_millis(10), &mut rx).await);
     }
 }

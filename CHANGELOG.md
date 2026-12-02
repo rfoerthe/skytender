@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Clean-up on Internxt no longer fails after removing snapshots:** Internxt keeps listing deleted files for a short while, so the prune step right after forget could stop with "failed loading snapshot … does not exist". The agent now waits 45 s and runs prune again, up to two times. Cancelling the job also ends the wait.
+
 ## [0.6.0] - 2026-12-01
 
 ### Summary
