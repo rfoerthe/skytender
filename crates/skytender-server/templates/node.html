@@ -32,7 +32,7 @@
   {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
 </div>
 
-<div id="node-body" hx-get="/p/nodes/{{ node.id }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-include="#runs-page">
+<div id="node-body" hx-get="/p/nodes/{{ node.id }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-include="#runs-page, #runs-filter">
 {{ body|safe }}
 </div>
 
