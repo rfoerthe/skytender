@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Summary
+Schedules that read like sentences: the web UI shows cron expressions as "daily at 04:00"
+or "Sundays at 05:00", explains a cron field while you type, and intervals read "every 4
+days" instead of "every 4days". Clean-up on Internxt no longer fails right after snapshots
+were removed. The fix is in the agent, so update the agents that back up to Internxt as
+well as the server; agents and servers of 0.6.0 and 0.7.0 keep working together.
+
 ### Changed
 - **Cron schedules read as plain English:** the "When" column of plans and maintenance tasks shows e.g. "daily at 04:00", "Sundays at 05:00" or "monthly on the 1st at 07:00" instead of `cron "0 4 * * *"`. The cron expression appears as a tooltip on hover. Unusual expressions are still shown as they are.
 - **Cron fields explain themselves while you type:** below the cron field of a plan and the maintenance schedules of a target, the form shows what the expression means (e.g. "→ Sundays at 05:00") or why it's invalid, and "Off" for an empty maintenance field. The fixed "e.g." examples under the maintenance fields are gone.
@@ -207,6 +216,7 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/rfoerthe/skytender/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rfoerthe/skytender/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rfoerthe/skytender/releases/tag/v0.5.0
