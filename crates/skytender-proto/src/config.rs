@@ -243,11 +243,32 @@ impl Schedule {
         match (&self.cron, self.every) {
             (Some(c), _) => format!("cron \"{c}\""),
             (None, Some(e)) => match &self.window {
-                Some(w) => format!("every {} in window {w}", humantime_serde::re::humantime::format_duration(e)),
-                None => format!("every {}", humantime_serde::re::humantime::format_duration(e)),
+                Some(w) => format!("every {} in window {w}", every(e)),
+                None => format!("every {}", every(e)),
             },
             (None, None) => "no schedule".into(),
         }
+    }
+}
+
+/// A duration for people, e.g. "4 days", "1 hour 30 minutes" (seconds only
+/// below a minute or when set).
+pub fn human_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    let parts: Vec<String> = [(secs / 86_400, "day"), (secs / 3600 % 24, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, unit)| if n == 1 { format!("1 {unit}") } else { format!("{n} {unit}s") })
+        .collect();
+    if parts.is_empty() { "0 seconds".into() } else { parts.join(" ") }
+}
+
+/// The interval after "every": "hour" for one hour, else "4 days", "90 minutes" → "1 hour 30 minutes".
+fn every(d: Duration) -> String {
+    let s = human_duration(d);
+    match s.strip_prefix("1 ") {
+        Some(unit) if !unit.contains(' ') => unit.to_string(),
+        _ => s,
     }
 }
 
@@ -279,7 +300,7 @@ impl Conditions {
             v.push(format!("battery ≥ {b}%"));
         }
         if let Some(d) = self.wake_delay {
-            v.push(format!("{} after boot/wake", humantime_serde::re::humantime::format_duration(d)));
+            v.push(format!("{} after boot/wake", human_duration(d)));
         }
         v.join(", ")
     }
@@ -314,6 +335,20 @@ impl Default for Retention {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schedule_and_condition_texts_read_naturally() {
+        let every = |secs: u64| Schedule { cron: None, every: Some(Duration::from_secs(secs)), window: None }.describe();
+        assert_eq!(every(4 * 86_400), "every 4 days");
+        assert_eq!(every(3600), "every hour");
+        assert_eq!(every(86_400), "every day");
+        assert_eq!(every(6 * 3600), "every 6 hours");
+        assert_eq!(every(5400), "every 1 hour 30 minutes");
+        assert_eq!(every(30 * 60), "every 30 minutes");
+        let cond = Conditions { ac_only: true, min_battery: None, wake_delay: Some(Duration::from_secs(120)) };
+        assert_eq!(cond.describe(), "AC power only, 2 minutes after boot/wake");
+        assert_eq!(human_duration(Duration::from_secs(45)), "45 seconds");
+    }
 
     const SAMPLE: &str = r#"
 node_id = "n1"
