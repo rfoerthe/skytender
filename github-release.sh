@@ -44,7 +44,8 @@ for arg in "$@"; do
     esac
 done
 
-NAME="skytender"
+NAME="skytender"        # package and binary name
+PRODUCT="Skytender"     # display name in release titles and tag messages
 DIST="${SKYTENDER_DIST:-dist}"
 CHANGELOG="CHANGELOG.md"
 GIT_REMOTE="${GIT_REMOTE:-origin}"
@@ -355,14 +356,14 @@ fi
 
 if (( CREATE_TAG )); then
     echo "▸ Tagging ${TAG_COMMIT:0:8} as $TAG …"
-    git tag -a "$TAG" -m "$NAME $VERSION" "$TAG_COMMIT"
+    git tag -a "$TAG" -m "$PRODUCT $VERSION" "$TAG_COMMIT"
 fi
 if (( PUSH_TAG )); then
     echo "▸ Pushing $TAG to $GIT_REMOTE …"
     git push -q "$GIT_REMOTE" "refs/tags/$TAG"
 fi
 
-TITLE="$NAME $VERSION"
+TITLE="$PRODUCT $VERSION"
 if (( EXISTING_DRAFT )); then
     echo "▸ Uploading to the existing draft …"
     gh release upload "$TAG" "${FILES[@]}" -R "$REPO" --clobber
