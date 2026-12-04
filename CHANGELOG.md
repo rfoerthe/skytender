@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Cron schedules read as plain English:** the "When" column of plans and maintenance tasks shows e.g. "daily at 04:00", "Sundays at 05:00" or "monthly on the 1st at 07:00" instead of `cron "0 4 * * *"`. The cron expression appears as a tooltip on hover. Unusual expressions are still shown as they are.
+
 ### Fixed
 - **Clean-up on Internxt no longer fails after removing snapshots:** Internxt keeps listing deleted files for a short while, so the prune step right after forget could stop with "failed loading snapshot … does not exist". The agent now waits 45 s and runs prune again, up to two times. Cancelling the job also ends the wait.
 

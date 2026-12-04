@@ -323,6 +323,8 @@ struct PlanView {
     source: String,
     target: String,
     schedule: String,
+    /// Raw cron expression (tooltip); empty for non-cron schedules.
+    schedule_tip: String,
     conditions: String,
     last_success: When,
     status: &'static str,
@@ -354,6 +356,7 @@ struct MaintView {
     label: &'static str,
     target: String,
     schedule: String,
+    schedule_tip: String,
     last_success: When,
     status: &'static str,
     status_class: &'static str,
@@ -583,11 +586,13 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
                 note.push("queued".into());
             }
         }
+        let (schedule, schedule_tip) = schedule_text(&p.schedule.describe());
         out.push(PlanView {
             name: p.name.clone(),
             source: p.source.clone(),
             target: p.target.clone(),
-            schedule: p.schedule.describe(),
+            schedule,
+            schedule_tip,
             conditions: p.conditions.describe(),
             last_success: When::at(ps.and_then(|x| x.last_success)),
             status: label,
@@ -598,6 +603,18 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
         });
     }
     out
+}
+
+/// Splits a schedule description (`Schedule::describe`, also as reported by
+/// agents) into display text and tooltip: cron schedules read as plain English
+/// and keep the expression as tooltip; anything else is shown as is.
+fn schedule_text(describe: &str) -> (String, String) {
+    if let Some(expr) = describe.strip_prefix("cron \"").and_then(|s| s.strip_suffix('"'))
+        && let Some(text) = skytender_proto::cron::describe(expr)
+    {
+        return (text, describe.to_string());
+    }
+    (describe.to_string(), String::new())
 }
 
 fn maint_views(n: &NodeRow) -> Vec<MaintView> {
@@ -616,11 +633,13 @@ fn maint_views(n: &NodeRow) -> Vec<MaintView> {
             if t.queued {
                 note.push("queued".into());
             }
+            let (schedule, schedule_tip) = schedule_text(&t.schedule);
             MaintView {
                 kind: t.kind.as_str(),
                 label: t.kind.label(),
                 target: t.target.clone(),
-                schedule: t.schedule.clone(),
+                schedule,
+                schedule_tip,
                 last_success: When::at(t.last_success),
                 status,
                 status_class,

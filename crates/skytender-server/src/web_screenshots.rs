@@ -237,11 +237,13 @@ fn render_screenshot_pages() {
     };
     let plan =
         |name: &str, src: &str, tgt: &str, sched: &str, cond: &str, last: i64, st: (&'static str, &'static str), next: i64, note: &str| {
+            let (schedule, schedule_tip) = schedule_text(sched);
             PlanView {
                 name: name.into(),
                 source: src.into(),
                 target: tgt.into(),
-                schedule: sched.into(),
+                schedule,
+                schedule_tip,
                 conditions: cond.into(),
                 last_success: ago(last),
                 status: st.0,
@@ -256,7 +258,7 @@ fn render_screenshot_pages() {
             "home",
             "home",
             "pcloud",
-            "daily at 01:00",
+            "cron \"0 1 * * *\"",
             "",
             13 * 3600,
             ("running", "run"),
@@ -275,16 +277,20 @@ fn render_screenshot_pages() {
             "",
         ),
     ];
-    let maint = |label: &'static str, kind: &'static str, sched: &str, last: Option<i64>, next: i64| MaintView {
-        kind,
-        label,
-        target: "pcloud".into(),
-        schedule: sched.into(),
-        last_success: last.map(ago).unwrap_or_default(),
-        status: if last.is_some() { "ok" } else { "–" },
-        status_class: if last.is_some() { "ok" } else { "muted" },
-        next_due: due(next),
-        note: String::new(),
+    let maint = |label: &'static str, kind: &'static str, sched: &str, last: Option<i64>, next: i64| {
+        let (schedule, schedule_tip) = schedule_text(sched);
+        MaintView {
+            kind,
+            label,
+            target: "pcloud".into(),
+            schedule,
+            schedule_tip,
+            last_success: last.map(ago).unwrap_or_default(),
+            status: if last.is_some() { "ok" } else { "–" },
+            status_class: if last.is_some() { "ok" } else { "muted" },
+            next_due: due(next),
+            note: String::new(),
+        }
     };
     let maint = vec![
         maint("Prune", "prune", "cron \"0 5 * * 0\"", Some(2 * 86_400), 5 * 86_400),
