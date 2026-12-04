@@ -112,6 +112,33 @@
     showTheme();
   });
 
+  // ---------------------------------------------------------------- Cron hints
+  // <input data-cron="HINT-ID" data-cron-empty="Off"> keeps the element HINT-ID showing the
+  // expression in plain English (or why it's invalid) while the user types. The server
+  // does the parsing (/p/cron), so the hint matches what saving will accept.
+  const cronTimers = new WeakMap();
+  const cronSeq = new WeakMap();
+  document.addEventListener('input', (e) => {
+    const input = e.target;
+    if (!(input instanceof HTMLInputElement) || !input.dataset.cron) return;
+    const hint = document.getElementById(input.dataset.cron);
+    if (!hint) return;
+    clearTimeout(cronTimers.get(input));
+    cronTimers.set(input, setTimeout(async () => {
+      const seq = (cronSeq.get(input) || 0) + 1;
+      cronSeq.set(input, seq);
+      const q = new URLSearchParams({ expr: input.value, empty: input.dataset.cronEmpty || '' });
+      try {
+        const r = await fetch(`/p/cron?${q}`, { headers: { Accept: 'application/json' } });
+        if (!r.ok) return;
+        const h = await r.json();
+        if (cronSeq.get(input) !== seq) return; // a newer request is under way
+        hint.className = `cron-hint ${h.class}`;
+        hint.textContent = h.text;
+      } catch { /* offline: keep the last hint */ }
+    }, 200));
+  });
+
   // ---------------------------------------------------------------- Wiring
   const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));

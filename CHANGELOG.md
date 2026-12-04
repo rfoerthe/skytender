@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 - **Cron schedules read as plain English:** the "When" column of plans and maintenance tasks shows e.g. "daily at 04:00", "Sundays at 05:00" or "monthly on the 1st at 07:00" instead of `cron "0 4 * * *"`. The cron expression appears as a tooltip on hover. Unusual expressions are still shown as they are.
+- **Cron fields explain themselves while you type:** below the cron field of a plan and the maintenance schedules of a target, the form shows what the expression means (e.g. "→ Sundays at 05:00") or why it's invalid, and "Off" for an empty maintenance field. The fixed "e.g." examples under the maintenance fields are gone.
 - **Intervals read naturally:** "every 4 days", "every hour" and "2 minutes after boot/wake" instead of "every 4days", "every 1h" and "2m after boot/wake", in the web UI and in `skytender agent check`.
 
 ### Fixed

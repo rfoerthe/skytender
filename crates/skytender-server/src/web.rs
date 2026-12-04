@@ -60,6 +60,7 @@ pub fn router(st: State) -> Router {
         .route("/settings/bundle", post(settings_bundle))
         .route("/settings/emergency-kit", post(settings_kit))
         .route("/p/banner", get(banner))
+        .route("/p/cron", get(cron_hint_json))
         .route("/logout", post(logout))
         .route_layer(middleware::from_fn_with_state(st.clone(), require_login));
     Router::new()
@@ -615,6 +616,49 @@ fn schedule_text(describe: &str) -> (String, String) {
         return (text, describe.to_string());
     }
     (describe.to_string(), String::new())
+}
+
+/// The line under a cron input in the edit forms: the expression in plain
+/// English, or why it doesn't parse. Rendered with the form and updated by
+/// `app.js` (via `/p/cron`) while the user types.
+#[derive(serde::Serialize)]
+pub(crate) struct CronHint {
+    /// `ok`, `err` or empty (field empty).
+    pub class: &'static str,
+    pub text: String,
+}
+
+/// `empty` is shown for an empty field (e.g. "Off" for maintenance tasks).
+pub(crate) fn cron_hint(expr: &str, empty: &str) -> CronHint {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return CronHint { class: "", text: empty.to_string() };
+    }
+    // Same parser the agent schedules with, so "valid" here means it will run.
+    match expr.parse::<croner::Cron>() {
+        Err(e) => {
+            // croner prefixes its category ("Invalid pattern: …", "Component error: …").
+            let e = e.to_string();
+            let why = e.rsplit(": ").next().unwrap_or(&e).trim_end_matches('.');
+            CronHint { class: "err", text: format!("Invalid: {why}") }
+        }
+        Ok(_) => CronHint {
+            class: "ok",
+            text: skytender_proto::cron::describe(expr).unwrap_or_else(|| "Valid cron expression".to_string()),
+        },
+    }
+}
+
+#[derive(Deserialize)]
+struct CronQuery {
+    #[serde(default)]
+    expr: String,
+    #[serde(default)]
+    empty: String,
+}
+
+async fn cron_hint_json(Query(q): Query<CronQuery>) -> axum::Json<CronHint> {
+    axum::Json(cron_hint(&q.expr, &q.empty))
 }
 
 fn maint_views(n: &NodeRow) -> Vec<MaintView> {
@@ -2179,6 +2223,21 @@ mod tests {
         assert_eq!(fmt_rel(now - s(600), now, true), "due now");
         assert_eq!(When::at(None).to_string(), "–");
         assert!(When::at(Some(now)).to_string().starts_with("<time datetime="));
+    }
+
+    #[test]
+    fn cron_hints() {
+        let h = cron_hint(" 0 5 * * 0 ", "Off");
+        assert_eq!((h.class, h.text.as_str()), ("ok", "Sundays at 05:00"));
+        let h = cron_hint("", "Off");
+        assert_eq!((h.class, h.text.as_str()), ("", "Off"));
+        let h = cron_hint("0 5 * *", "");
+        assert_eq!(h.class, "err");
+        assert_eq!(h.text, "Invalid: Pattern must have between 5 and 7 fields");
+        assert_eq!(cron_hint("61 * * * *", "").class, "err");
+        // Valid, but a shape the describer doesn't cover.
+        let h = cron_hint("0 5 1-7 * 1", "");
+        assert_eq!(h.class, "ok");
     }
 }
 
