@@ -19,8 +19,8 @@
         <p class="muted">Removes the snapshots that each plan's retention no longer keeps (<code>restic forget</code>) and then frees the storage they used (<code>prune</code>).</p>
       </div>
       <div class="when">
-        <input id="m-prune" name="prune" value="{{ f.prune }}" placeholder="0 5 * * 0" spellcheck="false">
-        <span class="sub">e.g. <code>0 5 * * 0</code> = Sundays at 05:00</span>
+        <input id="m-prune" name="prune" value="{{ f.prune }}" placeholder="0 5 * * 0" spellcheck="false" autocomplete="off" data-cron="h-prune" data-cron-empty="Off" aria-describedby="h-prune">
+        {% let h = crate::web::cron_hint(f.prune.as_str(), "Off") %}<span id="h-prune" class="cron-hint {{ h.class }}" aria-live="polite">{{ h.text }}</span>
       </div>
     </div>
     <div class="task">
@@ -29,8 +29,8 @@
         <p class="muted">Verifies the repo's index and snapshot structure (<code>restic check</code>). Quick, hardly any download.</p>
       </div>
       <div class="when">
-        <input id="m-check" name="check" value="{{ f.check }}" placeholder="0 6 * * 3" spellcheck="false">
-        <span class="sub">e.g. <code>0 6 * * 3</code> = Wednesdays at 06:00</span>
+        <input id="m-check" name="check" value="{{ f.check }}" placeholder="0 6 * * 3" spellcheck="false" autocomplete="off" data-cron="h-check" data-cron-empty="Off" aria-describedby="h-check">
+        {% let h = crate::web::cron_hint(f.check.as_str(), "Off") %}<span id="h-check" class="cron-hint {{ h.class }}" aria-live="polite">{{ h.text }}</span>
       </div>
     </div>
     <div class="task">
@@ -39,8 +39,8 @@
         <p class="muted">Downloads part of the stored data and verifies it (<code>restic check --read-data-subset</code>). Causes download traffic, so run it rarely.</p>
       </div>
       <div class="when">
-        <input id="m-verify" name="verify" value="{{ f.verify }}" placeholder="0 7 1 * *" spellcheck="false">
-        <span class="sub">e.g. <code>0 7 1 * *</code> = 1st of the month at 07:00</span>
+        <input id="m-verify" name="verify" value="{{ f.verify }}" placeholder="0 7 1 * *" spellcheck="false" autocomplete="off" data-cron="h-verify" data-cron-empty="Off" aria-describedby="h-verify">
+        {% let h = crate::web::cron_hint(f.verify.as_str(), "Off") %}<span id="h-verify" class="cron-hint {{ h.class }}" aria-live="polite">{{ h.text }}</span>
         <label class="inline-field">Share of the data per run <input name="verify_subset" value="{{ f.verify_subset }}" placeholder="5%" size="6"></label>
       </div>
     </div>

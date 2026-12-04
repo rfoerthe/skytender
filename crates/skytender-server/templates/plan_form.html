@@ -15,7 +15,8 @@
   </fieldset>
   <fieldset><legend>When</legend>
     <label class="check"><input type="radio" name="kind" value="cron" {% if f.kind == "cron" %}checked{% endif %}> Fixed time (cron, local time) – for servers and VMs</label>
-    <label>Cron expression <input name="cron" value="{{ f.cron }}" placeholder="0 1 * * *"></label>
+    <label>Cron expression <input name="cron" value="{{ f.cron }}" placeholder="0 1 * * *" spellcheck="false" autocomplete="off" data-cron="h-cron" aria-describedby="h-cron">
+      {% let h = crate::web::cron_hint(f.cron.as_str(), "") %}<span id="h-cron" class="cron-hint {{ h.class }}" aria-live="polite">{{ h.text }}</span></label>
     <label class="check"><input type="radio" name="kind" value="every" {% if f.kind == "every" %}checked{% endif %}> At least every … (opportunistic) – for laptops</label>
     <label>Interval <input name="every" value="{{ f.every }}" placeholder="24h"></label>
     <label>Daily window (optional) <input name="window" value="{{ f.window }}" placeholder="08:00-23:00"></label>
