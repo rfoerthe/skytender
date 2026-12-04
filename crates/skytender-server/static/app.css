@@ -51,8 +51,8 @@ a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 code { font: 12.5px var(--mono); }
 table, .num, .kpi .v, time { font-variant-numeric: tabular-nums; }
-time[title] { cursor: help; text-decoration: underline dotted transparent; text-underline-offset: 3px; }
-time[title]:hover { text-decoration-color: currentColor; }
+time[title], .tip[title] { cursor: help; text-decoration: underline dotted transparent; text-underline-offset: 3px; }
+time[title]:hover, .tip[title]:hover { text-decoration-color: currentColor; }
 svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round; flex: none; vertical-align: -3px; }
 p { margin: var(--s3) 0; }

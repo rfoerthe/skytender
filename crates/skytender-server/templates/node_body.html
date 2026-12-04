@@ -22,7 +22,7 @@
       <tr class="{% if !p.enabled %}disabled{% endif %}">
         <td><strong>{{ p.name }}</strong>{% if !p.enabled %} <span class="badge muted">off</span>{% endif %}</td>
         <td>{{ p.source }} → {{ p.target }}</td>
-        <td>{{ p.schedule }}{% if !p.conditions.is_empty() %}<br><span class="muted">{{ p.conditions }}</span>{% endif %}</td>
+        <td>{% if p.schedule_tip.is_empty() %}{{ p.schedule }}{% else %}<span class="tip" title="{{ p.schedule_tip }}">{{ p.schedule }}</span>{% endif %}{% if !p.conditions.is_empty() %}<br><span class="muted">{{ p.conditions }}</span>{% endif %}</td>
         <td>{{ p.last_success }}</td>
         <td><span class="dot {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
         <td>{{ p.next_due }}</td>
@@ -50,7 +50,7 @@
     <tbody>
     {% for m in maint %}
       <tr>
-        <td>{{ m.target }}</td><td>{{ m.label }}</td><td>{{ m.schedule }}</td><td>{{ m.last_success }}</td>
+        <td>{{ m.target }}</td><td>{{ m.label }}</td><td>{% if m.schedule_tip.is_empty() %}{{ m.schedule }}{% else %}<span class="tip" title="{{ m.schedule_tip }}">{{ m.schedule }}</span>{% endif %}</td><td>{{ m.last_success }}</td>
         <td><span class="dot {{ m.status_class }}">{{ m.status }}</span>{% if !m.note.is_empty() %}<br><span class="muted">{{ m.note }}</span>{% endif %}</td>
         <td>{{ m.next_due }}</td>
         <td class="actions-cell"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>

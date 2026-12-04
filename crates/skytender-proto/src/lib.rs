@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod config;
+pub mod cron;
 pub mod event;
 pub mod status;
 pub mod window;
