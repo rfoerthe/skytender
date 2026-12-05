@@ -71,6 +71,8 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
     let cfg = Loaded::load(&config_path)?;
     restic::create_private_dir(&cfg.state_dir)?;
     restic::create_private_dir(&cfg.cache_dir())?;
+    // No restic runs yet, so any unreadable cache is left over from a crash.
+    restic::heal_cache_dir_logged(&cfg.cache_dir(), Duration::ZERO);
     // Write the rclone.conf distributed by the server (in case it's missing, e.g. after a cleanup)
     if let Err(e) = cfg.sync_rclone() {
         tracing::error!("writing rclone.conf from the server: {e:#}");

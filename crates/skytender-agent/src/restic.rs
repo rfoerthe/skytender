@@ -705,6 +705,53 @@ pub fn generate_password_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes repo caches restic can no longer open and returns their paths.
+///
+/// restic keeps one cache folder per repo (`<cache_dir>/<repo id>/`) whose `version` file
+/// holds a number. If the machine crashes right after restic created a cache, that file can
+/// be left empty; every later restic call on that repo then fails with "unable to open
+/// cache: readVersion" until the folder is removed. The cache is only a copy of data in the
+/// repo, so removing it is safe: restic rebuilds it on the next run.
+///
+/// Only `version` files older than `min_age` count: a restic process running right now may
+/// have just created its cache and not written the number yet. Pass `Duration::ZERO` when
+/// no restic can be running (agent start).
+pub fn heal_cache_dir(cache_dir: &Path, min_age: Duration) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return vec![];
+    };
+    let mut removed = vec![];
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let version = dir.join("version");
+        let Ok(meta) = std::fs::metadata(&version) else {
+            continue; // no version file: restic writes one itself
+        };
+        if std::fs::read_to_string(&version).is_ok_and(|v| v.trim().parse::<u32>().is_ok()) {
+            continue;
+        }
+        let old_enough = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= min_age);
+        if !old_enough {
+            continue;
+        }
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => removed.push(dir),
+            Err(e) => tracing::error!(dir = %dir.display(), "removing a broken restic cache: {e}"),
+        }
+    }
+    removed
+}
+
+/// [`heal_cache_dir`] with a log line per removed cache.
+pub fn heal_cache_dir_logged(cache_dir: &Path, min_age: Duration) {
+    for dir in heal_cache_dir(cache_dir, min_age) {
+        tracing::warn!(dir = %dir.display(), "Removed a broken restic cache (unreadable version file, e.g. after a crash); restic rebuilds it");
+    }
+}
+
 /// Create a directory with mode 0700 (if it doesn't exist).
 pub fn create_private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -768,6 +815,39 @@ mod tests {
         create_dir_like_parent(&home.join("private")).unwrap();
         assert_eq!(std::fs::metadata(home.join("private")).unwrap().mode() & 0o7777, 0o700);
         create_dir_like_parent(&dest).unwrap(); // exists: nothing to do
+    }
+
+    #[test]
+    fn broken_cache_is_removed_once_old_enough() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = d.path();
+        let mk = |name: &str, version: Option<&str>| {
+            let dir = cache.join(name);
+            std::fs::create_dir_all(dir.join("index")).unwrap();
+            if let Some(v) = version {
+                std::fs::write(dir.join("version"), v).unwrap();
+            }
+            dir
+        };
+        let ok = mk("ok", Some("2"));
+        let ok_newline = mk("ok_newline", Some("1\n"));
+        let empty = mk("empty", Some(""));
+        let garbage = mk("garbage", Some("\0\0"));
+        let no_version = mk("no_version", None);
+        std::fs::write(cache.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();
+
+        // Just written: may belong to a restic that is still starting up.
+        assert!(heal_cache_dir(cache, Duration::from_secs(3600)).is_empty());
+        assert!(empty.exists());
+
+        let mut removed = heal_cache_dir(cache, Duration::ZERO);
+        removed.sort();
+        assert_eq!(removed, vec![empty.clone(), garbage.clone()]);
+        assert!(!empty.exists() && !garbage.exists());
+        assert!(ok.exists() && ok_newline.exists() && no_version.exists());
+        assert!(cache.join("CACHEDIR.TAG").exists());
+
+        assert!(heal_cache_dir(&cache.join("missing"), Duration::ZERO).is_empty());
     }
 
     fn feed(lines: &[(&str, bool)]) -> (BackupOutcome, Vec<Progress>) {

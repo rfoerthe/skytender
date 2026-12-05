@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Backups no longer stay broken after a crash:** if a node crashed or lost power right after restic created the local cache of a new repo, the cache's `version` file could be left empty, and every later run of that repo failed with "unable to open cache: readVersion … invalid syntax" until someone deleted the folder by hand. The agent now removes such a cache when it starts and before each job (restic rebuilds it from the repo) and logs which folder it removed.
+
 ## [0.8.0] - 2026-12-05
 
 ### Summary

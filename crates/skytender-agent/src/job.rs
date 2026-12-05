@@ -89,6 +89,10 @@ const MACOS_FDA_HINT: &str = "macOS denied access: allow /usr/local/bin/skytende
 
 pub type SharedProgress = Arc<Mutex<Option<Progress>>>;
 
+/// Before a job, a cache only counts as broken if its `version` file is at least this old:
+/// another job's restic may be creating its cache at this very moment.
+const CACHE_HEAL_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress, cancel: watch::Receiver<bool>) -> JobRecord {
     // If the remote is missing, restic fails with a hard-to-read rclone message, so report it clearly up front.
     // `:backend` (e.g. `:local`) needs no entry in rclone.conf.
@@ -102,6 +106,8 @@ pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress,
     if let Some(msg) = crate::config::expired_central_token(rc, &spec.target.remote) {
         return spec.record(JobStatus::Failed, Some(msg));
     }
+    // A cache left broken by a crash would make every run of its repo fail.
+    restic::heal_cache_dir_logged(&spec.tools.cache_dir, CACHE_HEAL_MIN_AGE);
     let r = match spec.kind {
         JobKind::Backup => run_backup(&spec, &store, progress, cancel).await,
         JobKind::Prune => run_prune(&spec, cancel).await,
