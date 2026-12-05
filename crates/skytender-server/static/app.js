@@ -168,9 +168,13 @@
     if (!out || !['name', 'remote', 'base_path'].includes(e.target.name)) return;
     const v = (n) => (form.elements[n]?.value || '').trim();
     const remote = v('remote').replace(/:+$/, '');
-    const base = v('base_path').replace(/\/+$/, '');
-    out.hidden = !(v('name') && remote && base);
-    if (!out.hidden) out.querySelector('code').textContent = `rclone:${remote}:${base}/<node ID>`;
+    const base = form.elements.base_path;
+    if (e.target.name === 'remote' && base?.dataset.localPlaceholder) {
+      base.placeholder = remote === ':local' ? base.dataset.localPlaceholder : base.dataset.remotePlaceholder;
+    }
+    const path = v('base_path');
+    out.hidden = !(v('name') && remote && path);
+    if (!out.hidden) out.querySelector('code').textContent = `rclone:${remote}:${path.replace(/\/+$/, '')}/<node ID>`;
   });
 
   // ---------------------------------------------------------------- Run filter
