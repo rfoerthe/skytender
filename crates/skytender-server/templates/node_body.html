@@ -20,7 +20,7 @@
     <tbody>
     {% for p in plans %}
       <tr class="{% if !p.enabled %}disabled{% endif %}">
-        <td><strong>{{ p.name }}</strong>{% if !p.enabled %} <span class="badge muted">off</span>{% endif %}</td>
+        <td><strong><a class="quiet" href="?plan={{ p.name|urlencode }}#runs" data-runs-set="plan={{ p.name|urlencode }}" data-runs-reset title="Show this plan's runs">{{ p.name }}</a></strong>{% if !p.enabled %} <span class="badge muted">off</span>{% endif %}</td>
         <td>{{ p.source }} → {{ p.target }}</td>
         <td>{% if p.schedule_tip.is_empty() %}{{ p.schedule }}{% else %}<span class="tip" title="{{ p.schedule_tip }}">{{ p.schedule }}</span>{% endif %}{% if !p.conditions.is_empty() %}<br><span class="muted">{{ p.conditions }}</span>{% endif %}</td>
         <td>{{ p.last_success }}</td>
@@ -62,35 +62,85 @@
 </section>
 {% endif %}
 
-<section>
+<section id="runs">
   <h2>Recent runs</h2>
   <input type="hidden" id="runs-page" name="runs_page" value="{{ runs_page }}">
-  {% if jobs.is_empty() %}
+  {% if runs_total == 0 %}
   <div class="empty"><svg class="i"><use href="#i-inbox"/></svg><strong>No runs yet</strong>
     <p>Runs show up here once a plan has run on the node – on its schedule, or right away with “Back up now”.</p></div>
+  {% else %}
+  {#- hx-preserve: the 5 s refresh leaves the filter bar alone (focus, typed text, open menus);
+      app.js keeps the address bar in step with it. #}
+  <form id="runs-filter" class="filters" role="search" hx-preserve="true"
+    hx-get="/p/nodes/{{ node.id }}" hx-target="#node-body" hx-swap="innerHTML" hx-sync="#node-body:replace"
+    hx-trigger="input delay:250ms, submit" hx-include="this">{#- not the inherited #runs-page: a new filter starts on page 1 #}
+    <div class="seg" role="radiogroup" aria-label="Status">
+      <label><input type="radio" name="status" value="" {% if filter.status != "problems" && filter.status != "ok" %}checked{% endif %}><span>All</span></label>
+      <label><input type="radio" name="status" value="problems" {% if filter.status == "problems" %}checked{% endif %}><span>Problems</span></label>
+      <label><input type="radio" name="status" value="ok" {% if filter.status == "ok" %}checked{% endif %}><span>OK</span></label>
+    </div>
+    <select name="plan" aria-label="Plan">
+      <option value="">All plans</option>
+      {% for (key, label) in filter_plans %}<option value="{{ key }}" {% if filter.plan.as_str() == key.as_str() %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <select name="trigger" aria-label="Trigger">
+      <option value="">Any trigger</option>
+      <option value="schedule" {% if filter.trigger == "schedule" %}selected{% endif %}>schedule</option>
+      <option value="catch_up" {% if filter.trigger == "catch_up" %}selected{% endif %}>catch-up</option>
+      <option value="retry" {% if filter.trigger == "retry" %}selected{% endif %}>retry</option>
+      <option value="manual" {% if filter.trigger == "manual" %}selected{% endif %}>manual</option>
+    </select>
+    <select name="period" aria-label="Period">
+      <option value="">All time</option>
+      <option value="24h" {% if filter.period == "24h" %}selected{% endif %}>Last 24 hours</option>
+      <option value="7d" {% if filter.period == "7d" %}selected{% endif %}>Last 7 days</option>
+      <option value="30d" {% if filter.period == "30d" %}selected{% endif %}>Last 30 days</option>
+    </select>
+    <input type="search" id="runs-q" name="q" value="{{ filter.q }}" placeholder="Run #, snapshot ID, error text…" aria-label="Search runs" autocomplete="off" spellcheck="false">
+    <label class="check" title="Successful backups that found no new or changed files (a search always includes them)"><input type="checkbox" name="unchanged" value="1" {% if filter.show_unchanged() %}checked{% endif %}> Show unchanged</label>
+    <select name="per_page" aria-label="Runs per page" class="per-page">
+      {% for n in [10, 25, 50, 100] %}<option value="{{ n }}" {% if filter.per_page() == *n %}selected{% endif %}>{{ n }} per page</option>{% endfor %}
+    </select>
+  </form>
+  {% if runs_problems > 0 && filter.status != "problems" %}
+  <div class="runs-hint"><svg class="i"><use href="#i-alert"/></svg>
+    <span>{{ runs_problems }} {% if runs_problems == 1 %}run{% else %}runs{% endif %} with problems (failed, warning or interrupted) in the last 7 days.</span>
+    <a href="?status=problems&amp;period=7d#runs" data-runs-set="status=problems&amp;period=7d" data-runs-reset>Show {% if runs_problems == 1 %}it{% else %}them{% endif %}</a></div>
+  {% endif %}
+  {% if jobs.is_empty() %}
+  <div class="empty slim"><strong>No runs match these filters</strong>
+    {% if !filter.show_unchanged() %}<p>Successful backups without changes are hidden – tick “Show unchanged” to list them too.</p>{% endif %}
+    <a class="button small secondary" href="/nodes/{{ node.id }}#runs" data-runs-set="" data-runs-reset>Reset filters</a></div>
   {% else %}
   <table class="compact">
     <thead><tr><th>#</th><th>Plan</th><th>Trigger</th><th>Start</th><th>Duration</th><th>Status</th><th class="right">New</th><th class="right">Upload</th><th class="right">Mbit/s</th><th class="right">Retries</th><th>Snapshot</th></tr></thead>
     <tbody>
     {% for j in jobs %}
       <tr>
-        <td class="muted">{{ j.id }}</td><td>{{ j.plan }}</td><td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
+        <td class="muted">{{ j.id }}</td>
+        <td><a class="quiet" href="?plan={{ j.plan_key|urlencode }}#runs" data-runs-set="plan={{ j.plan_key|urlencode }}" title="Show only these runs">{{ j.plan }}</a></td>
+        <td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
         <td><span class="dot {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details">▸</button>{% endif %}</td>
         <td class="right">{{ j.new_files }}</td><td class="right">{{ j.uploaded }}</td><td class="right">{{ j.mbit }}</td><td class="right">{{ j.retries }}</td>
-        <td><code>{{ j.snapshot }}</code></td>
+        <td>{% if j.snapshot_href.is_empty() %}<code>{{ j.snapshot }}</code>{% else %}<a href="{{ j.snapshot_href }}" title="Browse this snapshot"><code>{{ j.snapshot }}</code></a>{% endif %}</td>
       </tr>
       {% if !j.error.is_empty() %}<tr class="error-row" data-toggled="run-{{ j.id }}" hidden><td></td><td colspan="10">{{ j.error }}</td></tr>
       {% else if !j.detail.is_empty() %}<tr class="detail-row"><td></td><td colspan="10">{{ j.detail }}</td></tr>{% endif %}
     {% endfor %}
     </tbody>
   </table>
-  {% if runs_pages > 1 %}
-  <div class="pager">
-    <button class="small secondary" {% if runs_page <= 1 %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page - 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="this">‹ Newer</button>
-    <span class="muted">Page {{ runs_page }} of {{ runs_pages }} · {{ runs_total }} runs</span>
-    <button class="small secondary" {% if runs_page >= runs_pages %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page + 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="this">Older ›</button>
-  </div>
   {% endif %}
+  <div class="pager">
+    {% if runs_pages > 1 %}
+    <button class="small secondary" {% if runs_page <= 1 %}disabled{% endif %} title="Newest runs" aria-label="Newest runs" hx-get="/p/nodes/{{ node.id }}?runs_page=1" hx-target="#node-body" hx-swap="innerHTML" hx-include="#runs-filter" hx-sync="#node-body:replace">«</button>
+    <button class="small secondary" {% if runs_page <= 1 %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page - 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="#runs-filter" hx-sync="#node-body:replace">‹ Newer</button>
+    {% endif %}
+    <span class="muted">{{ runs_summary }}</span>
+    {% if runs_pages > 1 %}
+    <button class="small secondary" {% if runs_page >= runs_pages %}disabled{% endif %} hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_page + 1 }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="#runs-filter" hx-sync="#node-body:replace">Older ›</button>
+    <button class="small secondary" {% if runs_page >= runs_pages %}disabled{% endif %} title="Oldest runs" aria-label="Oldest runs" hx-get="/p/nodes/{{ node.id }}?runs_page={{ runs_pages }}" hx-target="#node-body" hx-swap="innerHTML" hx-include="#runs-filter" hx-sync="#node-body:replace">»</button>
+    {% endif %}
+  </div>
   {% endif %}
 </section>
 

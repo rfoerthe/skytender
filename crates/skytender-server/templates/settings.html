@@ -92,6 +92,17 @@
 </section>
 
 <section class="card">
+  <h2>Run history</h2>
+  <form method="post" action="/settings/history" class="form">
+    <div class="grid">
+      <label>Keep runs and events for (days, 0 = forever) <input type="number" min="0" name="history_days" value="{{ history_days }}" required></label>
+    </div>
+    <div><button>Save</button></div>
+  </form>
+  <p class="muted">Checked hourly. Older successful runs and all older events are deleted. Runs that failed, warned or were interrupted are kept, and so is each plan's newest run. Snapshots aren't affected – their retention is set per plan.</p>
+</section>
+
+<section class="card">
   <h2>Server</h2>
   <table class="kv">
     <tr><th>Server ID</th><td><code>{{ server_id }}</code></td></tr>

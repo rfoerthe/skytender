@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Filter and search "Recent runs":** the node page has a filter bar above the runs: All / Problems / OK, plan or maintenance task, trigger, period (24 hours, 7 days, 30 days) and a search for the run number (`#912`), the start of a snapshot ID, or text in the error or result. The filter stays put while the page refreshes and is part of the address, so a reload or a bookmark shows the same runs.
+- **Unchanged runs are hidden:** successful backups that found no new or changed files no longer fill the list; the line under the table says how many are hidden, and "Show unchanged" lists them again. A search always includes them.
+- **Problems at a glance:** if runs failed, warned or were interrupted in the last 7 days, a hint above the table says how many, and "Show them" filters for them.
+- **Quicker ways in:** a click on a plan name (in "Plans" or in the runs) shows only that plan's runs, and a click on a snapshot ID opens the snapshot browser. The pager has buttons for the newest and oldest page, and 10, 25, 50 or 100 runs per page.
+- **Run history clean-up:** a new "Run history" setting (default 180 days, 0 = forever) deletes older successful runs and events hourly. Failed, warning and interrupted runs and each plan's newest run are kept. Only the active server cleans up.
+
 ### Fixed
 - **Failed runs show the real cause instead of a retry notice:** when restic gave up, the error in the run list and in alerts could be one of its "… returned error, retrying after …" notices, because restic's final error was dropped. Backups, checks and clean-ups now show that final error, and retry notices only appear when there is nothing else.
 - **Unreadable lock files on the storage are explained:** if the storage lists a lock file it can no longer read (seen with Internxt, whose listing can keep entries whose data is gone), restic can't lock the repo and every backup and check fails with "unable to create lock in backend: <lock/…> does not exist". The error now says what happened and that `restic unlock` can't remove such a lock.

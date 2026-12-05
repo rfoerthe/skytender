@@ -56,6 +56,7 @@ pub fn router(st: State) -> Router {
         .route("/targets/{name}/delete", post(target_delete))
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/test-mail", post(settings_test_mail))
+        .route("/settings/history", post(settings_history))
         .route("/settings/promote", post(settings_promote))
         .route("/settings/bundle", post(settings_bundle))
         .route("/settings/emergency-kit", post(settings_kit))
@@ -348,6 +349,10 @@ struct JobView {
     mbit: String,
     retries: u32,
     snapshot: String,
+    /// Browse link for the snapshot; empty if there is none.
+    snapshot_href: String,
+    /// Plan or task key, for the "show only this plan" filter.
+    plan_key: String,
     error: String,
     detail: String,
 }
@@ -707,7 +712,14 @@ fn node_targets(st: &State, n: &NodeRow) -> Vec<String> {
     t
 }
 
-fn job_view(j: &JobRecord) -> JobView {
+/// Percent-encodes `s` for a URL path segment or query value.
+fn urlenc(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+fn job_view(node: &str, j: &JobRecord) -> JobView {
     let (status, status_class) = status_label(Some(j.status));
     JobView {
         id: j.id,
@@ -722,6 +734,13 @@ fn job_view(j: &JobRecord) -> JobView {
         mbit: j.upload_mbit_s().map(|m| format!("{m:.0}")).unwrap_or_else(|| "–".into()),
         retries: j.retries,
         snapshot: j.snapshot_id.as_deref().map(|s| s[..s.len().min(8)].to_string()).unwrap_or_else(|| "–".into()),
+        snapshot_href: match (&j.snapshot_id, j.kind) {
+            (Some(s), JobKind::Backup) if !j.target.is_empty() => {
+                format!("/nodes/{node}/targets/{}/snapshots/{}?path=/", urlenc(&j.target), urlenc(s))
+            }
+            _ => String::new(),
+        },
+        plan_key: j.plan.clone(),
         error: j.error.clone().unwrap_or_default(),
         detail: j.detail.clone().unwrap_or_default(),
     }
@@ -824,17 +843,74 @@ struct NodeBody {
     /// Current page of runs (1 = newest) and total number of pages.
     runs_page: usize,
     runs_pages: usize,
+    /// All runs of the Node, whatever the filter.
     runs_total: usize,
+    /// "Page 2 of 4 · 36 of 912 runs · 876 unchanged hidden"
+    runs_summary: String,
+    /// Problem runs in the last 7 days (shown as a hint unless already filtered for them).
+    runs_problems: usize,
+    filter: RunsQuery,
+    /// (key, label) of the plans and tasks to filter by.
+    filter_plans: Vec<(String, String)>,
     events: Vec<EventView>,
 }
 
-/// Runs per page in "Recent runs".
+/// Runs per page in "Recent runs", unless the page asks for one of [`RUNS_PER_PAGE_CHOICES`].
 const RUNS_PER_PAGE: usize = 10;
+const RUNS_PER_PAGE_CHOICES: [usize; 4] = [10, 25, 50, 100];
 
-#[derive(Deserialize, Default)]
+/// View state of "Recent runs": the page and the filter bar. Empty fields mean "any".
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
 struct RunsQuery {
     runs_page: Option<usize>,
+    /// "", "problems" or "ok".
+    status: String,
+    plan: String,
+    /// Stored trigger name ("catch_up", …).
+    trigger: String,
+    /// "", "24h", "7d" or "30d".
+    period: String,
+    q: String,
+    /// "1": also list successful backups that found no changes.
+    unchanged: String,
+    per_page: Option<usize>,
 }
+
+impl RunsQuery {
+    fn per_page(&self) -> usize {
+        self.per_page.filter(|n| RUNS_PER_PAGE_CHOICES.contains(n)).unwrap_or(RUNS_PER_PAGE)
+    }
+
+    fn show_unchanged(&self) -> bool {
+        self.unchanged == "1"
+    }
+
+    fn filter(&self, now: DateTime<Utc>) -> crate::db::RunFilter {
+        use skytender_proto::status::Trigger::*;
+        crate::db::RunFilter {
+            statuses: match self.status.as_str() {
+                "problems" => PROBLEM_STATUSES.to_vec(),
+                "ok" => vec![JobStatus::Success.as_str()],
+                _ => vec![],
+            },
+            plan: (!self.plan.is_empty()).then(|| self.plan.clone()),
+            trigger: [Schedule, CatchUp, Retry, Manual].into_iter().map(|t| t.as_str()).find(|t| *t == self.trigger),
+            since: match self.period.as_str() {
+                "24h" => Some(now - chrono::Duration::hours(24)),
+                "7d" => Some(now - chrono::Duration::days(7)),
+                "30d" => Some(now - chrono::Duration::days(30)),
+                _ => None,
+            },
+            // A search looks for something specific (a run, a snapshot ID): search all runs.
+            hide_unchanged: !self.show_unchanged() && self.q.trim().is_empty(),
+            text: Some(self.q.trim().to_string()).filter(|q| !q.is_empty()),
+        }
+    }
+}
+
+/// Runs that need a look: failed, with unreadable files, or interrupted.
+const PROBLEM_STATUSES: [&str; 3] = ["failed", "warning", "interrupted"];
 
 #[derive(Template)]
 #[template(path = "node.html")]
@@ -942,6 +1018,7 @@ struct SettingsTpl {
     smtp: Smtp,
     unreachable_hours: String,
     fallback_minutes: String,
+    history_days: String,
     server_id: String,
     fleet: String,
     epoch: u64,
@@ -1085,25 +1162,85 @@ fn load_node(st: &State, id: &str) -> WebResult<NodeRow> {
     st.db.node(id)?.ok_or_else(|| WebError(format!("Unknown node {id}")))
 }
 
-fn node_body(st: &State, n: &NodeRow, runs_page: usize) -> WebResult<String> {
-    let runs_total = st.db.job_count(&n.id)?;
-    let runs_pages = runs_total.div_ceil(RUNS_PER_PAGE).max(1);
-    let runs_page = runs_page.clamp(1, runs_pages);
+fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
+    use crate::db::RunFilter;
+    let now = Utc::now();
+    let filter = q.filter(now);
+    let runs_total = st.db.job_count(&n.id, &RunFilter::default())?;
+    let shown = st.db.job_count(&n.id, &filter)?;
+    let hidden = if filter.hide_unchanged {
+        st.db.job_count(&n.id, &RunFilter { hide_unchanged: false, ..filter.clone() })? - shown
+    } else {
+        0
+    };
+    let per_page = q.per_page();
+    let runs_pages = shown.div_ceil(per_page).max(1);
+    let runs_page = q.runs_page.unwrap_or(1).clamp(1, runs_pages);
+    let problems = RunFilter { statuses: PROBLEM_STATUSES.to_vec(), since: Some(now - chrono::Duration::days(7)), ..RunFilter::default() };
+    let plans = plan_views(st, n);
     Ok(NodeBody {
         node: node_view(st, n),
-        plans: plan_views(st, n),
-        maint: maint_views(n),
-        targets: node_targets(st, n),
-        jobs: st.db.jobs_page(&n.id, RUNS_PER_PAGE, (runs_page - 1) * RUNS_PER_PAGE)?.iter().map(job_view).collect(),
+        jobs: st.db.jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?.iter().map(|j| job_view(&n.id, j)).collect(),
         runs_page,
         runs_pages,
         runs_total,
+        runs_summary: runs_summary(runs_page, runs_pages, shown, runs_total, hidden),
+        runs_problems: st.db.job_count(&n.id, &problems)?,
+        filter_plans: filter_plans(&st.db.job_plans(&n.id)?, &plans),
+        filter: q.clone(),
+        plans,
+        maint: maint_views(n),
+        targets: node_targets(st, n),
         events: st.db.recent_events(&n.id, 25)?.iter().map(event_view).collect(),
     }
     .render()?)
 }
 
-async fn node_page(AxState(st): AxState<State>, Path(id): Path<String>, Query(flash): Query<Flash>) -> WebResult {
+/// "Page 2 of 4 · 36 of 912 runs · 876 unchanged hidden"
+fn runs_summary(page: usize, pages: usize, shown: usize, total: usize, hidden: usize) -> String {
+    let mut s = if pages > 1 { format!("Page {page} of {pages} · ") } else { String::new() };
+    let runs = |n: usize| if n == 1 { "run" } else { "runs" };
+    if shown == total {
+        s += &format!("{total} {}", runs(total));
+    } else {
+        s += &format!("{shown} of {total} {}", runs(total));
+    }
+    if hidden > 0 {
+        s += &format!(" · {hidden} unchanged hidden");
+    }
+    s
+}
+
+/// Options of the plan filter: the Node's plans, then the maintenance tasks that have runs.
+fn filter_plans(with_runs: &[(String, String, String)], plans: &[PlanView]) -> Vec<(String, String)> {
+    let mut backups: Vec<String> = plans.iter().map(|p| p.name.clone()).collect();
+    let mut tasks = vec![];
+    for (key, kind, target) in with_runs {
+        let label = match kind.as_str() {
+            "backup" => {
+                backups.push(key.clone());
+                continue;
+            }
+            "restore" => "Restore".to_string(),
+            k => {
+                let k = [JobKind::Prune, JobKind::Check, JobKind::Verify].into_iter().find(|j| j.as_str() == k);
+                format!("{} · {target}", k.map(|k| k.label()).unwrap_or(kind))
+            }
+        };
+        tasks.push((key.clone(), label));
+    }
+    backups.sort();
+    backups.dedup();
+    tasks.sort_by(|a, b| a.1.cmp(&b.1));
+    backups.into_iter().map(|b| (b.clone(), b)).chain(tasks).collect()
+}
+
+async fn node_page(
+    AxState(st): AxState<State>,
+    Path(id): Path<String>,
+    Query(flash): Query<Flash>,
+    Query(runs): Query<RunsQuery>,
+) -> WebResult {
     let n = load_node(&st, &id)?;
     let sources = st.db.sources(&id)?;
     let sources = if sources.is_empty() && !n.managed {
@@ -1123,13 +1260,13 @@ async fn node_page(AxState(st): AxState<State>, Path(id): Path<String>, Query(fl
         static_addr: n.static_addr.clone().unwrap_or_default(),
         remotes: n.status.as_ref().map(|s| s.remotes.join(", ")).unwrap_or_default(),
         version: n.version.clone(),
-        body: node_body(&st, &n, 1)?,
+        body: node_body(&st, &n, &runs)?,
     })
 }
 
 async fn node_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<RunsQuery>) -> WebResult {
     let n = load_node(&st, &id)?;
-    Ok(Html(node_body(&st, &n, q.runs_page.unwrap_or(1))?).into_response())
+    Ok(Html(node_body(&st, &n, &q)?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1845,6 +1982,10 @@ async fn settings_page(AxState(st): AxState<State>, Query(flash): Query<Flash>, 
         smtp: crate::mail::load(&st.db)?,
         unreachable_hours: st.db.setting("alert_unreachable_hours")?.unwrap_or_else(|| "168".into()),
         fallback_minutes: st.db.setting("agent_fallback_minutes")?.unwrap_or_else(|| "1440".into()),
+        history_days: st
+            .db
+            .setting(crate::db::HISTORY_DAYS_KEY)?
+            .unwrap_or_else(|| crate::db::DEFAULT_HISTORY_DAYS.to_string()),
         server_id: st.fleet().server_id.clone(),
         fleet: st.fleet().fingerprint(),
         epoch: st.db.epoch()?,
@@ -1895,6 +2036,20 @@ async fn settings_save(AxState(st): AxState<State>, Form(f): Form<SettingsForm>)
     st.db.set_setting("alert_unreachable_hours", &f.unreachable_hours.max(1).to_string())?;
     st.db.set_setting("agent_fallback_minutes", &f.fallback_minutes.max(1).to_string())?;
     Ok(back("/settings", Some("Settings saved"), None))
+}
+
+#[derive(Deserialize)]
+struct HistoryForm {
+    history_days: u32,
+}
+
+async fn settings_history(AxState(st): AxState<State>, Form(f): Form<HistoryForm>) -> WebResult {
+    st.db.set_setting(crate::db::HISTORY_DAYS_KEY, &f.history_days.to_string())?;
+    let msg = match f.history_days {
+        0 => "Run history is kept forever".to_string(),
+        d => format!("Run history is kept for {d} days"),
+    };
+    Ok(back("/settings", Some(&msg), None))
 }
 
 async fn settings_test_mail(AxState(st): AxState<State>) -> WebResult {
@@ -2242,6 +2397,64 @@ mod tests {
 }
 
 /// Sample-data pages for the README screenshots (`docs/screenshots/render.sh`).
+#[cfg(test)]
+mod runs_tests {
+    use super::*;
+
+    fn query(s: &str) -> RunsQuery {
+        let uri: axum::http::Uri = format!("/p/nodes/n?{s}").parse().unwrap();
+        Query::<RunsQuery>::try_from_uri(&uri).unwrap().0
+    }
+
+    #[test]
+    fn runs_query_to_filter() {
+        let now = Utc::now();
+        let f = query("").filter(now);
+        assert_eq!(f, crate::db::RunFilter { hide_unchanged: true, ..Default::default() }, "default hides unchanged runs only");
+        let f = query("status=problems&plan=home&trigger=catch_up&period=7d&q=+%23912+&unchanged=1&per_page=50").filter(now);
+        assert_eq!(f.statuses, PROBLEM_STATUSES.to_vec());
+        assert_eq!(f.plan.as_deref(), Some("home"));
+        assert_eq!(f.trigger, Some("catch_up"));
+        assert_eq!(f.since, Some(now - chrono::Duration::days(7)));
+        assert!(!f.hide_unchanged);
+        assert_eq!(f.text.as_deref(), Some("#912"));
+        assert!(!query("q=9f3c").filter(now).hide_unchanged, "a search includes unchanged runs");
+        // Unknown values fall back to "any"; odd page sizes to the default.
+        let q = query("status=bogus&trigger=bogus&period=1y&per_page=7&msg=Saved");
+        assert_eq!(q.filter(now), crate::db::RunFilter { hide_unchanged: true, ..Default::default() });
+        assert_eq!(q.per_page(), RUNS_PER_PAGE);
+        assert_eq!(query("per_page=100").per_page(), 100);
+    }
+
+    #[test]
+    fn summary_text() {
+        assert_eq!(runs_summary(1, 1, 1, 1, 0), "1 run");
+        assert_eq!(runs_summary(1, 1, 12, 12, 0), "12 runs");
+        assert_eq!(runs_summary(2, 4, 36, 912, 876), "Page 2 of 4 · 36 of 912 runs · 876 unchanged hidden");
+    }
+
+    #[test]
+    fn plan_options_list_plans_then_tasks() {
+        let with_runs = vec![
+            ("check:pcloud".to_string(), "check".to_string(), "pcloud".to_string()),
+            ("home".to_string(), "backup".to_string(), "pcloud".to_string()),
+            ("old-plan".to_string(), "backup".to_string(), "pcloud".to_string()),
+            ("prune:kdrive".to_string(), "prune".to_string(), "kdrive".to_string()),
+            ("restore".to_string(), "restore".to_string(), "kdrive".to_string()),
+        ];
+        let opts = filter_plans(&with_runs, &[]);
+        let labels: Vec<&str> = opts.iter().map(|o| o.1.as_str()).collect();
+        assert_eq!(labels, ["home", "old-plan", "Check · pcloud", "Prune · kdrive", "Restore"]);
+        assert_eq!(opts[3].0, "prune:kdrive");
+    }
+
+    #[test]
+    fn url_encoding() {
+        assert_eq!(urlenc("my target/1"), "my%20target%2F1");
+        assert_eq!(urlenc("a-b_c.d~e"), "a-b_c.d~e");
+    }
+}
+
 #[cfg(test)]
 #[path = "web_screenshots.rs"]
 mod screenshots;

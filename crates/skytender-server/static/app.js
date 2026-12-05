@@ -139,8 +139,69 @@
     }, 200));
   });
 
+  // ---------------------------------------------------------------- Run filter
+  // "Recent runs" keeps its view state in form#runs-filter (hx-preserve, so the 5 s refresh
+  // leaves it alone) plus #runs-page. Links with data-runs-set="plan=x&status=ok" change the
+  // filter in place; data-runs-reset clears it first (except the page size). Their href is the
+  // same view as a plain page load. The address bar follows the filter, so a reload or a
+  // bookmark shows the same runs.
+  const RUNS_DEFAULTS = { per_page: '10' };
+  const runsForm = () => document.getElementById('runs-filter');
+  const setControl = (form, name, value) => {
+    const el = form.elements.namedItem(name);
+    if (!el) return;
+    if (el instanceof HTMLSelectElement && ![...el.options].some((o) => o.value === value)) {
+      el.add(new Option(value, value)); // e.g. a plan that hasn't run yet
+    }
+    if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = value === el.value;
+    else el.value = value; // inputs, selects and radio groups (RadioNodeList)
+  };
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-runs-set]');
+    const form = runsForm();
+    if (!a || !form || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    if (a.hasAttribute('data-runs-reset')) {
+      for (const el of form.elements) {
+        if (!el.name || el.name === 'per_page') continue;
+        if (el.type === 'radio') el.checked = el.value === '';
+        else if (el.type === 'checkbox') el.checked = false;
+        else el.value = '';
+      }
+    }
+    for (const [k, v] of new URLSearchParams(a.dataset.runsSet)) setControl(form, k, v);
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    const runs = document.getElementById('runs');
+    if (runs && runs.getBoundingClientRect().top < 0) runs.scrollIntoView({ behavior: 'smooth' });
+  });
+  // hx-preserve keeps the filter bar by taking it out of the page and putting it back, and
+  // browsers close an open <select> list when that happens. So the periodic refresh of
+  // #node-body waits while a filter list is in use: from a click or key on it until a choice
+  // is made, it loses focus, or 15 s pass (the list may have been closed without a choice).
+  let selectBusyUntil = 0;
+  const inFilterSelect = (t) => t instanceof HTMLSelectElement && t.closest('#runs-filter');
+  const markSelectBusy = (e) => { if (inFilterSelect(e.target)) selectBusyUntil = Date.now() + 15000; };
+  const markSelectDone = (e) => { if (inFilterSelect(e.target)) selectBusyUntil = 0; };
+  document.addEventListener('pointerdown', markSelectBusy, true);
+  document.addEventListener('keydown', markSelectBusy, true);
+  document.addEventListener('change', markSelectDone, true);
+  document.addEventListener('focusout', markSelectDone, true);
+  document.addEventListener('htmx:beforeRequest', (e) => {
+    if (e.detail.elt.id === 'node-body' && Date.now() < selectBusyUntil) e.preventDefault();
+  });
+  const syncRunsUrl = () => {
+    const form = runsForm();
+    if (!form) return;
+    const q = new URLSearchParams();
+    for (const [k, v] of new FormData(form)) if (v !== '' && RUNS_DEFAULTS[k] !== v) q.append(k, v);
+    const page = document.getElementById('runs-page');
+    if (page && page.value !== '1') q.set('runs_page', page.value);
+    const search = q.toString() ? `?${q}` : '';
+    if (location.search !== search) history.replaceState(null, '', location.pathname + search + location.hash);
+  };
+
   // ---------------------------------------------------------------- Wiring
-  const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); };
+  const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); syncRunsUrl(); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { init(document); cleanUrl(); });
