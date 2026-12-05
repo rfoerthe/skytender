@@ -625,6 +625,15 @@ fn schedule_text(describe: &str) -> (String, String) {
     (describe.to_string(), String::new())
 }
 
+/// A bare cron expression for overviews: plain English with the expression as
+/// tooltip, or the expression itself (no tooltip) if it can't be described.
+fn cron_text(expr: &str) -> (String, String) {
+    match skytender_proto::cron::describe(expr) {
+        Some(text) => (text, expr.to_string()),
+        None => (expr.to_string(), String::new()),
+    }
+}
+
 /// The line under a cron input in the edit forms: the expression in plain
 /// English, or why it doesn't parse. Rendered with the form and updated by
 /// `app.js` (via `/p/cron`) while the user types.
@@ -995,13 +1004,16 @@ struct PlanFormTpl {
     f: PlanForm,
 }
 
+/// Target, number of plans, hint about the remote (empty = fine), maintenance
+/// lines (label, schedule in plain English, cron expression as tooltip).
+type TargetRow = (Target, usize, String, Vec<(String, String, String)>);
+
 #[derive(Template)]
 #[template(path = "targets.html")]
 struct TargetsTpl {
     nav: &'static str,
     flash: Flash,
-    /// Target, number of plans, hint about the remote (empty = fine).
-    targets: Vec<(Target, usize, String)>,
+    targets: Vec<TargetRow>,
     rclone: Option<RcloneView>,
     reveal: bool,
 }
@@ -1772,7 +1784,15 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
         } else {
             String::new()
         };
-        targets.push((t.clone(), n, hint));
+        let m = &t.maintenance;
+        let maint = [("Clean up".to_string(), &m.prune), ("Check".to_string(), &m.check), (format!("Data {}", m.verify_subset), &m.verify)]
+            .into_iter()
+            .filter_map(|(label, cron)| {
+                let (text, tip) = cron_text(cron.as_deref()?);
+                Some((label, text, tip))
+            })
+            .collect();
+        targets.push((t.clone(), n, hint, maint));
     }
     let reveal = q.reveal == Some(1);
     let rclone = match conf {

@@ -13,11 +13,15 @@
 <table>
   <thead><tr><th>Name</th><th>rclone remote</th><th>Base path</th><th class="right">Connections</th><th>Maintenance</th><th class="right">Plans</th><th></th></tr></thead>
   <tbody>
-  {% for (t, n, hint) in targets %}
+  {% for (t, n, hint, maint) in targets %}
     <tr>
       <td><strong>{{ t.name }}</strong></td><td><code>{{ t.remote }}:</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td><td><code>{{ t.base_path }}</code></td>
       <td class="right">{{ t.connections }}</td>
-      <td class="muted">{% if let Some(c) = t.maintenance.prune %}Clean up <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.check %}Check <code>{{ c }}</code><br>{% endif %}{% if let Some(c) = t.maintenance.verify %}Data {{ t.maintenance.verify_subset }} <code>{{ c }}</code>{% endif %}</td>
+      <td class="muted">
+        {%- for (label, text, tip) in maint -%}
+        <div>{{ label }} {% if tip.is_empty() %}<code>{{ text }}</code>{% else %}<span class="tip" title="{{ tip }}">{{ text }}</span>{% endif %}</div>
+        {%- endfor -%}
+      </td>
       <td class="right">{{ n }}</td>
       <td class="actions-cell"><a class="button small ghost" href="/targets/{{ t.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
         <form method="post" action="/targets/{{ t.name }}/delete" class="inline"
