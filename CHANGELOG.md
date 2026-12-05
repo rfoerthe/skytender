@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Targets page shows maintenance schedules in plain English** ("Clean up Sundays at 05:00", "Data 5% monthly on the 1st at 07:00"), like the node page; the cron expression appears on hover. Expressions that can't be put into words are still shown as cron.
+
 ## [0.8.0] - 2026-12-05
 
 ### Summary
