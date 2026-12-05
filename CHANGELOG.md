@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-05
+
+### Summary
+A node page that is easier to work with: "Recent runs" can be filtered by result, plan,
+trigger and period, searched by run number, snapshot ID or error text, and can hide
+scheduled backups that found nothing new. Events move to a column of their own without run
+noise, maintenance collapses, and loading a snapshot shows what is happening. Old successful
+runs and events are cleaned up after 180 days. Failed runs now show restic's real error,
+and a restore into a new folder of your choice no longer leaves it owned by root. These two
+fixes are in the agent, so update the agents as well as the server; agents and servers of
+0.7.0 and 0.8.0 keep working together.
+
 ### Added
 - **Filter and search "Recent runs":** the node page has a filter bar above the runs: All / Problems / OK, plan, maintenance task or restores (per target), trigger, period (24 hours, 7 days, 30 days) and a search for the run number (`#912`), the start of a snapshot ID, or text in the error or result. The filter stays put while the page refreshes (an open list stays open) and is part of the address, so a reload or a bookmark shows the same runs.
 - **Unchanged runs can be hidden:** untick "Show unchanged" (ticked by default) to leave out scheduled backups that succeeded without finding new or changed files; the line under the table then says how many are hidden. Runs started with "Back up now" are always listed, a search always includes them, and clicking a plan name keeps the setting.
@@ -235,7 +247,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/rfoerthe/skytender/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rfoerthe/skytender/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rfoerthe/skytender/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rfoerthe/skytender/releases/tag/v0.5.0
