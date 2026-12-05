@@ -158,7 +158,8 @@ mod tests {
     #[test]
     fn issue_server_cert_with_extra_names() {
         let ca = FleetCa::generate("test").unwrap();
-        let (cert, _key) = ca.issue("srv", Role::Server, &["server1.local".into()], &["192.0.2.10".parse().unwrap()]).unwrap();
+        let (cert, _key) =
+            ca.issue("srv", Role::Server, &["server1.local".into()], &["192.0.2.10".parse().unwrap()]).unwrap();
         let der = identity::pem_to_der(&cert).unwrap();
         assert_eq!(identity_of(&der).unwrap().role, Role::Server);
         let reloaded = FleetCa::from_pem(&ca.cert_pem, ca.key_pem()).unwrap();

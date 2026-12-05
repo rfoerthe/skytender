@@ -91,7 +91,12 @@ pub struct Conn {
 }
 
 impl Conn {
-    pub async fn connect(addr: SocketAddr, server_name: &str, cfg: Arc<ClientConfig>, timeout: Duration) -> Result<Self> {
+    pub async fn connect(
+        addr: SocketAddr,
+        server_name: &str,
+        cfg: Arc<ClientConfig>,
+        timeout: Duration,
+    ) -> Result<Self> {
         let fut = async {
             let tcp = TcpStream::connect(addr).await.with_context(|| format!("connecting to {addr}"))?;
             tcp.set_nodelay(true)?;
@@ -246,9 +251,14 @@ mod tests {
         // a regular server client rejects the self-signed certificate
         assert!(call(addr, tls::server_client(&f.ca.cert_pem, &sc, &sk).unwrap()).await.is_err());
         // the pairing client accepts it; the agent sees no trusted identity
-        let mut c = Conn::connect(addr, &node_dns("a1"), Arc::new(tls::pairing_client(&sc, &sk).unwrap()), Duration::from_secs(5))
-            .await
-            .unwrap();
+        let mut c = Conn::connect(
+            addr,
+            &node_dns("a1"),
+            Arc::new(tls::pairing_client(&sc, &sk).unwrap()),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         assert_eq!(c.peer_cert, crate::identity::pem_to_der(&self_signed).unwrap());
         let (_, b) = c.request(Method::GET, "/whoami", None).await.unwrap();
         assert_eq!(&b[..], b"anonymous");

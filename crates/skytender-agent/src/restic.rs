@@ -8,8 +8,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use skytender_proto::status::Progress;
 use serde::Deserialize;
+use skytender_proto::status::Progress;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -242,9 +242,7 @@ impl Tools {
         let (code, text) = self.simple(repo, &["init"]).await.map_err(|e| InitError::Other(e.to_string()))?;
         match code {
             0 => Ok(()),
-            _ if text.contains("already exists") || text.contains("already initialized") => {
-                Err(InitError::RepoExists)
-            }
+            _ if text.contains("already exists") || text.contains("already initialized") => Err(InitError::RepoExists),
             _ => Err(InitError::Other(last_lines(&text, 3))),
         }
     }
@@ -387,8 +385,10 @@ impl JsonRun {
             // first error message, restic's repair hint, final Fatal/exit text
             let mut parts: Vec<&str> = vec![first];
             parts.extend(self.json_errors.iter().map(String::as_str).filter(|m| m.contains("restic repair")));
-            if let Some(last) =
-                self.json_errors.last().filter(|l| l.starts_with("Fatal") || Some(l.as_str()) == self.exit_error.as_deref())
+            if let Some(last) = self
+                .json_errors
+                .last()
+                .filter(|l| l.starts_with("Fatal") || Some(l.as_str()) == self.exit_error.as_deref())
             {
                 parts.push(last);
             }
@@ -548,9 +548,7 @@ pub fn forget_removed(text: &str) -> usize {
     serde_json::from_str::<serde_json::Value>(text.trim())
         .ok()
         .and_then(|v| v.as_array().cloned())
-        .map(|groups| {
-            groups.iter().map(|g| g.get("remove").and_then(|r| r.as_array()).map_or(0, |r| r.len())).sum()
-        })
+        .map(|groups| groups.iter().map(|g| g.get("remove").and_then(|r| r.as_array()).map_or(0, |r| r.len())).sum())
         .unwrap_or(0)
 }
 
@@ -785,7 +783,8 @@ pub fn create_dir_like_parent(dir: &Path) -> Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             r => r.with_context(|| format!("creating {}", d.display()))?,
         }
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode)).with_context(|| format!("setting permissions of {}", d.display()))?;
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("setting permissions of {}", d.display()))?;
         if let Err(e) = std::os::unix::fs::chown(d, Some(like.uid()), Some(like.gid())) {
             tracing::debug!(dir = %d.display(), "keeping the agent's owner: {e}");
         }
@@ -862,11 +861,20 @@ mod tests {
     #[test]
     fn parses_restic_json() {
         let (out, prog) = feed(&[
-            (r#"{"message_type":"status","seconds_elapsed":5,"seconds_remaining":20,"percent_done":0.2,"total_files":10,"files_done":2,"total_bytes":1000,"bytes_done":200,"current_files":["/a/b"]}"#, false),
-            (r#"{"message_type":"error","error":{"message":"open /x: permission denied"},"during":"archival","item":"/x"}"#, true),
+            (
+                r#"{"message_type":"status","seconds_elapsed":5,"seconds_remaining":20,"percent_done":0.2,"total_files":10,"files_done":2,"total_bytes":1000,"bytes_done":200,"current_files":["/a/b"]}"#,
+                false,
+            ),
+            (
+                r#"{"message_type":"error","error":{"message":"open /x: permission denied"},"during":"archival","item":"/x"}"#,
+                true,
+            ),
             ("Load(<data/1234>, 0, 0) returned error, retrying after 720ms: 502 Bad Gateway", true),
             ("Save(<data/abcd>) returned error, Retrying after 1.2s: EOF", true),
-            (r#"{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":6,"data_added":4096,"data_added_packed":2048,"total_files_processed":10,"total_bytes_processed":1000,"total_duration":12.5,"snapshot_id":"deadbeef"}"#, false),
+            (
+                r#"{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":6,"data_added":4096,"data_added_packed":2048,"total_files_processed":10,"total_bytes_processed":1000,"total_duration":12.5,"snapshot_id":"deadbeef"}"#,
+                false,
+            ),
             (r#"{"message_type":"verbose_status","action":"new"}"#, false),
         ]);
         assert_eq!(prog.len(), 1);
@@ -923,8 +931,14 @@ mod tests {
     #[test]
     fn backup_error_text_uses_exit_error_not_retries() {
         let (out, _) = feed(&[
-            ("Load(<lock/a67649e40f>, 0, 0) returned error, retrying after 5.489507548s: <lock/a67649e40f> does not exist", true),
-            ("Load(<lock/043e1dffcf>, 0, 0) returned error, retrying after 4.708441471s: <lock/043e1dffcf> does not exist", true),
+            (
+                "Load(<lock/a67649e40f>, 0, 0) returned error, retrying after 5.489507548s: <lock/a67649e40f> does not exist",
+                true,
+            ),
+            (
+                "Load(<lock/043e1dffcf>, 0, 0) returned error, retrying after 4.708441471s: <lock/043e1dffcf> does not exist",
+                true,
+            ),
             ("Load(<lock/043e1dffcf>, 0, 0) failed: <lock/043e1dffcf> does not exist", true),
             (GHOST_EXIT, true),
         ]);
@@ -957,12 +971,22 @@ mod tests {
         }
         let v: serde_json::Value = serde_json::from_str(GHOST_EXIT).unwrap();
         run.push_json_error(true, v["message"].as_str().unwrap());
-        assert_eq!(run.exit_error.as_deref(), Some("unable to create lock in backend: <lock/043e1dffcf> does not exist"));
+        assert_eq!(
+            run.exit_error.as_deref(),
+            Some("unable to create lock in backend: <lock/043e1dffcf> does not exist")
+        );
         let text = run.error_text();
-        assert!(text.starts_with("unable to create lock in backend: <lock/043e1dffcf> does not exist – the storage lists"), "{text}");
+        assert!(
+            text.starts_with("unable to create lock in backend: <lock/043e1dffcf> does not exist – the storage lists"),
+            "{text}"
+        );
 
         // local backend wording, unknown lock id
-        assert!(ghost_lock_text("unable to create lock in backend: open /r/locks/x: no such file or directory").unwrap().contains("a lock file"));
+        assert!(
+            ghost_lock_text("unable to create lock in backend: open /r/locks/x: no such file or directory")
+                .unwrap()
+                .contains("a lock file")
+        );
         assert!(ghost_lock_text("unable to create lock in backend: 401 Unauthorized").is_none());
     }
 
@@ -981,7 +1005,8 @@ mod tests {
         assert_eq!(run.error_text(), "pack 7a4d: does not exist · repository contains errors");
 
         let mut only_retries = JsonRun { exit_code: Some(1), ..Default::default() };
-        only_retries.push_json_error(false, "Load(<data/7a4d>, 0, 0) returned error, retrying after 1s: 502 Bad Gateway");
+        only_retries
+            .push_json_error(false, "Load(<data/7a4d>, 0, 0) returned error, retrying after 1s: 502 Bad Gateway");
         assert!(only_retries.error_text().contains("502 Bad Gateway"));
     }
 

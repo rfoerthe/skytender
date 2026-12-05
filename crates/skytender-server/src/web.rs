@@ -3,20 +3,22 @@
 use std::collections::HashMap;
 
 use askama::Template;
+use axum::Router;
 use axum::extract::{Form, Path, Query, Request, State as AxState};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::Router;
-use skytender_agent::config::validate;
-use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
-use skytender_proto::config::{AgentConfig, BandwidthRule, Conditions, Maintenance, Plan, Retention, Schedule, Source, Target};
-use skytender_proto::event::{Event, EventKind};
-use skytender_proto::status::{JobKind, JobRecord, JobStatus};
 use chrono::{DateTime, Local, Utc};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use skytender_agent::config::validate;
+use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
+use skytender_proto::config::{
+    AgentConfig, BandwidthRule, Conditions, Maintenance, Plan, Retention, Schedule, Source, Target,
+};
+use skytender_proto::event::{Event, EventKind};
+use skytender_proto::status::{JobKind, JobRecord, JobStatus};
 
 use crate::db::{NodeRow, NodeState};
 use crate::mail::Smtp;
@@ -137,8 +139,10 @@ fn cookie_token(h: &HeaderMap) -> Option<String> {
 
 /// POST requests a standby or fenced server still accepts.
 fn allowed_when_passive(path: &str) -> bool {
-    matches!(path, "/logout" | "/settings/promote" | "/settings/test-mail" | "/settings/bundle" | "/settings/emergency-kit")
-        || (path.starts_with("/nodes/") && path.ends_with("/poll"))
+    matches!(
+        path,
+        "/logout" | "/settings/promote" | "/settings/test-mail" | "/settings/bundle" | "/settings/emergency-kit"
+    ) || (path.starts_with("/nodes/") && path.ends_with("/poll"))
 }
 
 async fn require_login(AxState(st): AxState<State>, req: Request, next: Next) -> Response {
@@ -262,8 +266,7 @@ fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
 }
 
 fn online(n: &NodeRow) -> bool {
-    n.last_contact.is_some_and(|t| (Utc::now() - t).num_seconds() < 120)
-        && n.last_error.is_none()
+    n.last_contact.is_some_and(|t| (Utc::now() - t).num_seconds() < 120) && n.last_error.is_none()
 }
 
 // ------------------------------------------------------------------ View models
@@ -465,7 +468,8 @@ fn history_from(jobs: &[JobRecord], running: usize) -> Vec<HistCell> {
         .rev()
         .map(|j| {
             let (label, class) = status_label(Some(j.status));
-            let what = if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} {}", j.kind.label(), j.target) };
+            let what =
+                if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} {}", j.kind.label(), j.target) };
             HistCell { class, title: format!("{what} · {label} · {}", fmt_time(Some(j.started_at))) }
         })
         .collect();
@@ -574,7 +578,8 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
     let status = n.status.as_ref();
     let mut out = Vec::new();
     // Server-side definitions; for unmanaged nodes, the agent's own plans
-    let defs: Vec<Plan> = if plans.is_empty() { status.map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans };
+    let defs: Vec<Plan> =
+        if plans.is_empty() { status.map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans };
     for p in defs {
         let ps = status.and_then(|s| s.agent.plans.iter().find(|x| x.name == p.name));
         let running = status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name));
@@ -726,7 +731,13 @@ fn node_targets(st: &State, n: &NodeRow) -> Vec<String> {
 /// Percent-encodes `s` for a URL path segment or query value.
 fn urlenc(s: &str) -> String {
     s.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -771,23 +782,35 @@ fn event_view(e: &Event) -> EventView {
     let text = match &e.kind {
         EventKind::AgentStarted { version, .. } => format!("Agent {version} started"),
         EventKind::AgentStopping => "Agent stopped".into(),
-        EventKind::ConfigLoaded { rev, epoch, plans } => format!("Configuration loaded (rev {rev}, epoch {epoch}, {plans} plans)"),
+        EventKind::ConfigLoaded { rev, epoch, plans } => {
+            format!("Configuration loaded (rev {rev}, epoch {epoch}, {plans} plans)")
+        }
         EventKind::ConfigRejected { error } => format!("Configuration rejected: {error}"),
         EventKind::Woke { slept_secs } => format!("Woke from sleep ({})", fmt_secs(*slept_secs)),
         EventKind::JobStarted { plan, trigger, initial, job_kind, target, .. } => match job_kind {
             JobKind::Backup => {
-                format!("{plan}: started ({}{})", trigger_label(*trigger), if *initial { ", initial backup" } else { "" })
+                format!(
+                    "{plan}: started ({}{})",
+                    trigger_label(*trigger),
+                    if *initial { ", initial backup" } else { "" }
+                )
             }
             k => format!("{} {target}: started ({})", k.label(), trigger_label(*trigger)),
         },
         EventKind::JobFinished { job } => {
-            let what = if job.kind == JobKind::Backup { job.plan.clone() } else { format!("{} {}", job.kind.label(), job.target) };
+            let what = if job.kind == JobKind::Backup {
+                job.plan.clone()
+            } else {
+                format!("{} {}", job.kind.label(), job.target)
+            };
             let detail = job.detail.as_deref().map(|d| format!(" – {d}")).unwrap_or_default();
             format!("{what}: {}{detail}", status_label(Some(job.status)).0)
         }
         EventKind::RepoInitialized { target, .. } => format!("Repo created on {target}"),
         EventKind::Paired { fleet } => format!("Paired (fleet {fleet})"),
-        EventKind::PasswordGenerated { target, path } => format!("Repo password for {target} generated ({path}) – back it up!"),
+        EventKind::PasswordGenerated { target, path } => {
+            format!("Repo password for {target} generated ({path}) – back it up!")
+        }
     };
     EventView { seq: e.seq, time: When::at(Some(e.ts)), text }
 }
@@ -1098,7 +1121,10 @@ async fn login(AxState(st): AxState<State>, Form(f): Form<LoginForm>) -> WebResu
     let mut r = Redirect::to("/").into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        HeaderValue::from_str(&format!("{}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200", auth::COOKIE))?,
+        HeaderValue::from_str(&format!(
+            "{}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200",
+            auth::COOKIE
+        ))?,
     );
     Ok(r)
 }
@@ -1225,12 +1251,21 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
     let per_page = q.per_page();
     let runs_pages = shown.div_ceil(per_page).max(1);
     let runs_page = q.runs_page.unwrap_or(1).clamp(1, runs_pages);
-    let problems = RunFilter { statuses: PROBLEM_STATUSES.to_vec(), since: Some(now - chrono::Duration::days(7)), ..RunFilter::default() };
+    let problems = RunFilter {
+        statuses: PROBLEM_STATUSES.to_vec(),
+        since: Some(now - chrono::Duration::days(7)),
+        ..RunFilter::default()
+    };
     let plans = plan_views(st, n);
     let maint = maint_views(n);
     Ok(NodeBody {
         node: node_view(st, n),
-        jobs: st.db.jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?.iter().map(|j| job_view(&n.id, j)).collect(),
+        jobs: st
+            .db
+            .jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?
+            .iter()
+            .map(|j| job_view(&n.id, j))
+            .collect(),
         runs_page,
         runs_pages,
         runs_total,
@@ -1345,7 +1380,11 @@ async fn node_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query
     Ok(Html(node_body(&st, &n, &q)?).into_response())
 }
 
-async fn node_events_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<EventsQuery>) -> WebResult {
+async fn node_events_partial(
+    AxState(st): AxState<State>,
+    Path(id): Path<String>,
+    Query(q): Query<EventsQuery>,
+) -> WebResult {
     let n = load_node(&st, &id)?;
     Ok(Html(node_events(&st, &n, &q)?).into_response())
 }
@@ -1370,7 +1409,11 @@ struct NodeSettingsForm {
     static_addr: String,
 }
 
-async fn node_settings(AxState(st): AxState<State>, Path(id): Path<String>, Form(f): Form<NodeSettingsForm>) -> WebResult {
+async fn node_settings(
+    AxState(st): AxState<State>,
+    Path(id): Path<String>,
+    Form(f): Form<NodeSettingsForm>,
+) -> WebResult {
     let path = format!("/nodes/{id}");
     if f.max_parallel_jobs == 0 || f.max_parallel_jobs > 8 {
         return Ok(back(&path, None, Some("Parallel jobs: 1 to 8")));
@@ -1482,7 +1525,8 @@ async fn source_new(AxState(st): AxState<State>, Path(id): Path<String>) -> WebR
 
 async fn source_edit(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
     let n = load_node(&st, &id)?;
-    let s = st.db.sources(&id)?.into_iter().find(|s| s.name == name).ok_or_else(|| WebError("Unknown source".into()))?;
+    let s =
+        st.db.sources(&id)?.into_iter().find(|s| s.name == name).ok_or_else(|| WebError("Unknown source".into()))?;
     html(source_tpl(&n, &name, String::new(), &s))
 }
 
@@ -1494,7 +1538,12 @@ async fn source_update(st: AxState<State>, Path((id, name)): Path<(String, Strin
     save_source(st, id, name, f).await
 }
 
-async fn save_source(AxState(st): AxState<State>, id: String, original: String, Form(f): Form<SourceForm>) -> WebResult {
+async fn save_source(
+    AxState(st): AxState<State>,
+    id: String,
+    original: String,
+    Form(f): Form<SourceForm>,
+) -> WebResult {
     let n = load_node(&st, &id)?;
     let s = Source {
         name: f.name.trim().to_string(),
@@ -1580,7 +1629,8 @@ struct PlanForm {
 
 impl PlanForm {
     fn from_plan(p: &Plan) -> Self {
-        let d = |x: Option<std::time::Duration>| x.map(|d| humantime::format_duration(d).to_string()).unwrap_or_default();
+        let d =
+            |x: Option<std::time::Duration>| x.map(|d| humantime::format_duration(d).to_string()).unwrap_or_default();
         let bw = p.bandwidth.first();
         PlanForm {
             name: p.name.clone(),
@@ -1609,15 +1659,16 @@ impl PlanForm {
         let dur = |s: &str, what: &str| -> Result<Option<std::time::Duration>, String> {
             opt(s).map(|v| humantime::parse_duration(&v).map_err(|e| format!("{what} '{v}': {e}"))).transpose()
         };
-        let window = |s: &str| -> Result<Option<skytender_proto::TimeWindow>, String> {
-            opt(s).map(|v| v.parse()).transpose()
-        };
+        let window =
+            |s: &str| -> Result<Option<skytender_proto::TimeWindow>, String> { opt(s).map(|v| v.parse()).transpose() };
         let schedule = if self.kind == "cron" {
             Schedule { cron: opt(&self.cron), every: None, window: None }
         } else {
             Schedule { cron: None, every: dur(&self.every, "Interval")?, window: window(&self.window)? }
         };
-        let upload = opt(&self.upload_kib).map(|v| v.parse::<u32>().map_err(|_| format!("Upload limit '{v}' is not a number"))).transpose()?;
+        let upload = opt(&self.upload_kib)
+            .map(|v| v.parse::<u32>().map_err(|_| format!("Upload limit '{v}' is not a number")))
+            .transpose()?;
         let bandwidth = if upload.is_some() {
             vec![BandwidthRule { window: window(&self.bw_window)?, upload_kib: upload, download_kib: None }]
         } else {
@@ -1785,13 +1836,17 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
             String::new()
         };
         let m = &t.maintenance;
-        let maint = [("Clean up".to_string(), &m.prune), ("Check".to_string(), &m.check), (format!("Data {}", m.verify_subset), &m.verify)]
-            .into_iter()
-            .filter_map(|(label, cron)| {
-                let (text, tip) = cron_text(cron.as_deref()?);
-                Some((label, text, tip))
-            })
-            .collect();
+        let maint = [
+            ("Clean up".to_string(), &m.prune),
+            ("Check".to_string(), &m.check),
+            (format!("Data {}", m.verify_subset), &m.verify),
+        ]
+        .into_iter()
+        .filter_map(|(label, cron)| {
+            let (text, tip) = cron_text(cron.as_deref()?);
+            Some((label, text, tip))
+        })
+        .collect();
         targets.push((t.clone(), n, hint, maint));
     }
     let reveal = q.reveal == Some(1);
@@ -1799,7 +1854,8 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
         None => None,
         Some((text, at)) => {
             let tokens = crate::rclone::tokens(&st)?;
-            let sha = crate::rclone::sha256(&crate::rclone::distributed(&text, &tokens.keys().cloned().collect::<Vec<_>>()));
+            let sha =
+                crate::rclone::sha256(&crate::rclone::distributed(&text, &tokens.keys().cloned().collect::<Vec<_>>()));
             let want_tokens = crate::rclone::tokens_digest(&crate::rclone::agent_tokens(&st)?);
             let nodes = st
                 .db
@@ -1830,7 +1886,8 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
                 remotes: remotes
                     .iter()
                     .map(|r| {
-                        let used: Vec<&str> = all.iter().filter(|t| t.remote == r.name).map(|t| t.name.as_str()).collect();
+                        let used: Vec<&str> =
+                            all.iter().filter(|t| t.remote == r.name).map(|t| t.name.as_str()).collect();
                         (r.name.clone(), r.kind.clone(), used.join(", "))
                     })
                     .collect(),
@@ -1920,7 +1977,11 @@ async fn rclone_token(AxState(st): AxState<State>, Form(f): Form<RcloneTokenForm
             }
             st.poke.notify_one();
             tracing::info!(remote = %f.remote.trim(), "OAuth token set");
-            Ok(back("/targets", Some(&format!("Token for {} saved – it goes out to the nodes shortly", f.remote.trim())), None))
+            Ok(back(
+                "/targets",
+                Some(&format!("Token for {} saved – it goes out to the nodes shortly", f.remote.trim())),
+                None,
+            ))
         }
         Err(e) => Ok(back("/targets", None, Some(&format!("Token not saved: {e:#}")))),
     }
@@ -1975,14 +2036,19 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
             verify_subset: f.verify_subset.trim().to_string(),
         },
     };
-    let cron_err = [("Clean up", &t.maintenance.prune), ("Check", &t.maintenance.check), ("Data check", &t.maintenance.verify)]
-        .into_iter()
-        .find_map(|(what, c)| {
-            let c = c.as_ref()?;
-            skytender_agent::schedule::CompiledSchedule::compile(&Schedule { cron: Some(c.clone()), every: None, window: None })
+    let cron_err =
+        [("Clean up", &t.maintenance.prune), ("Check", &t.maintenance.check), ("Data check", &t.maintenance.verify)]
+            .into_iter()
+            .find_map(|(what, c)| {
+                let c = c.as_ref()?;
+                skytender_agent::schedule::CompiledSchedule::compile(&Schedule {
+                    cron: Some(c.clone()),
+                    every: None,
+                    window: None,
+                })
                 .err()
                 .map(|e| format!("{what}: {e}"))
-        });
+            });
     let err = if let Some(e) = cron_err {
         Some(e)
     } else if t.maintenance.verify.is_some() && t.maintenance.verify_subset.is_empty() {
@@ -2051,7 +2117,13 @@ async fn settings_page(AxState(st): AxState<State>, Query(flash): Query<Flash>, 
         Ok(k) => (
             k.nodes
                 .iter()
-                .map(|n| (n.secrets.node_name.clone(), fmt_time(Some(n.collected_at)), n.secrets.repos.iter().filter(|r| r.password.is_some()).count()))
+                .map(|n| {
+                    (
+                        n.secrets.node_name.clone(),
+                        fmt_time(Some(n.collected_at)),
+                        n.secrets.repos.iter().filter(|r| r.password.is_some()).count(),
+                    )
+                })
                 .collect(),
             k.missing,
         ),
@@ -2143,10 +2215,14 @@ async fn settings_history(AxState(st): AxState<State>, Form(f): Form<HistoryForm
 
 async fn settings_test_mail(AxState(st): AxState<State>) -> WebResult {
     let smtp = crate::mail::load(&st.db)?;
-    Ok(match crate::mail::send(&smtp, "[Skytender] Test message", "Email delivery from the Skytender server works.").await {
-        Ok(()) => back("/settings", Some(&format!("Test email sent to {}", smtp.to)), None),
-        Err(e) => back("/settings", None, Some(&format!("Test email failed: {e:#}"))),
-    })
+    Ok(
+        match crate::mail::send(&smtp, "[Skytender] Test message", "Email delivery from the Skytender server works.")
+            .await
+        {
+            Ok(()) => back("/settings", Some(&format!("Test email sent to {}", smtp.to)), None),
+            Err(e) => back("/settings", None, Some(&format!("Test email failed: {e:#}"))),
+        },
+    )
 }
 
 // ------------------------------------------------------------------ Maintenance, snapshots, restore
@@ -2197,7 +2273,11 @@ async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(S
         .map(|s| SnapView {
             plan: s.plan().unwrap_or("–").to_string(),
             time: When::at(Some(s.time)),
-            size: s.summary.as_ref().map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_else(|| "–".into()),
+            size: s
+                .summary
+                .as_ref()
+                .map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed))
+                .unwrap_or_else(|| "–".into()),
             files: s.summary.as_ref().map(|x| x.total_files_processed.to_string()).unwrap_or_else(|| "–".into()),
             id: s.id,
             short_id: s.short_id,
@@ -2269,7 +2349,11 @@ async fn browse_page(
         .into_iter()
         .map(|e| EntryView {
             is_dir: e.kind == "dir",
-            size: if e.kind == "dir" { String::new() } else { e.size.map(skytender_agent::fmt_bytes).unwrap_or_default() },
+            size: if e.kind == "dir" {
+                String::new()
+            } else {
+                e.size.map(skytender_agent::fmt_bytes).unwrap_or_default()
+            },
             mtime: e.mtime.map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(),
             name: e.name,
             path: e.path,
@@ -2292,12 +2376,15 @@ async fn browse_page(
         modes: OVERWRITE_MODES
             .iter()
             .map(|m| {
-                (*m, match *m {
-                    "never" => "never overwrite (recommended)",
-                    "if-newer" => "overwrite if the snapshot is newer",
-                    "if-changed" => "overwrite if changed",
-                    _ => "always overwrite",
-                })
+                (
+                    *m,
+                    match *m {
+                        "never" => "never overwrite (recommended)",
+                        "if-newer" => "overwrite if the snapshot is newer",
+                        "if-changed" => "overwrite if changed",
+                        _ => "always overwrite",
+                    },
+                )
             })
             .collect(),
         flash,
@@ -2344,7 +2431,9 @@ async fn banner(AxState(st): AxState<State>) -> Response {
         crate::role::Mode::Active => String::new(),
         crate::role::Mode::Standby => format!(
             r#"<div class="banner standby">Standby – replicating from <code>{}</code>, read-only. If the active server fails: <a href="/settings">Settings → Promote</a>.</div>"#,
-            askama::filters::escape(role.replica_source.unwrap_or_default(), askama::filters::Html).map(|m| m.to_string()).unwrap_or_default()
+            askama::filters::escape(role.replica_source.unwrap_or_default(), askama::filters::Html)
+                .map(|m| m.to_string())
+                .unwrap_or_default()
         ),
         crate::role::Mode::Fenced => format!(
             r#"<div class="banner fenced">Fenced – another server is active (epoch {}). This server no longer makes any changes. <a href="/settings">Details</a></div>"#,
@@ -2356,7 +2445,11 @@ async fn banner(AxState(st): AxState<State>) -> Response {
 
 async fn settings_promote(AxState(st): AxState<State>) -> WebResult {
     Ok(match crate::replica::promote(&st).await {
-        Ok(epoch) => back("/settings", Some(&format!("This server is now active (epoch {epoch}). The agents will follow on their next poll.")), None),
+        Ok(epoch) => back(
+            "/settings",
+            Some(&format!("This server is now active (epoch {epoch}). The agents will follow on their next poll.")),
+            None,
+        ),
         Err(e) => back("/settings", None, Some(&format!("Promotion failed: {e:#}"))),
     })
 }
@@ -2425,9 +2518,15 @@ mod tests {
 
     #[test]
     fn pending_and_foreign_nodes_can_be_forgotten() {
-        let html = DashboardBody { kpis: Kpis::default(), alerts: vec![], paired: vec![], pending: vec![node("p1")], foreign: vec![node("f1")] }
-            .render()
-            .unwrap();
+        let html = DashboardBody {
+            kpis: Kpis::default(),
+            alerts: vec![],
+            paired: vec![],
+            pending: vec![node("p1")],
+            foreign: vec![node("f1")],
+        }
+        .render()
+        .unwrap();
         assert!(html.contains(r#"action="/nodes/p1/forget""#));
         assert!(html.contains(r#"action="/nodes/f1/forget""#));
         assert_eq!(html.matches(">Forget</button>").count(), 2);
@@ -2503,7 +2602,8 @@ mod runs_tests {
         let hide = crate::db::RunFilter { hide_unchanged: true, ..Default::default() };
         assert_eq!(query("unchanged=0").filter(now), hide, "Show unchanged unticked");
         assert_eq!(query("unchanged=1").filter(now), crate::db::RunFilter::default(), "old links still show them");
-        let f = query("status=problems&plan=home&trigger=catch_up&period=7d&q=+%23912+&unchanged=0&per_page=50").filter(now);
+        let f = query("status=problems&plan=home&trigger=catch_up&period=7d&q=+%23912+&unchanged=0&per_page=50")
+            .filter(now);
         assert_eq!(f.statuses, PROBLEM_STATUSES.to_vec());
         assert_eq!(f.plan.as_deref(), Some("home"));
         assert_eq!(f.trigger, Some("catch_up"));
@@ -2537,7 +2637,10 @@ mod runs_tests {
         ];
         let opts = filter_plans(&with_runs, &[]);
         let labels: Vec<&str> = opts.iter().map(|o| o.1.as_str()).collect();
-        assert_eq!(labels, ["home", "old-plan", "Check · pcloud", "Prune · kdrive", "Restore · kdrive", "Restore · pcloud"]);
+        assert_eq!(
+            labels,
+            ["home", "old-plan", "Check · pcloud", "Prune · kdrive", "Restore · kdrive", "Restore · pcloud"]
+        );
         assert_eq!(opts[3].0, "prune:kdrive");
         assert_eq!(opts[4].0, "restore@kdrive");
     }

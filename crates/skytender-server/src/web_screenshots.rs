@@ -56,13 +56,7 @@ fn nv(
     }
 }
 fn run(plan: &str, target: &str, pct: &str, detail: &str) -> RunView {
-    RunView {
-        plan: plan.into(),
-        target: target.into(),
-        percent: pct.into(),
-        detail: detail.into(),
-        initial: false,
-    }
+    RunView { plan: plan.into(), target: target.into(), percent: pct.into(), detail: detail.into(), initial: false }
 }
 #[allow(clippy::too_many_arguments)]
 fn job(
@@ -93,7 +87,11 @@ fn job(
         mbit: mbit.into(),
         retries,
         snapshot: snap.into(),
-        snapshot_href: if snap == "–" { String::new() } else { format!("/nodes/n1/targets/pcloud/snapshots/{snap}?path=/") },
+        snapshot_href: if snap == "–" {
+            String::new()
+        } else {
+            format!("/nodes/n1/targets/pcloud/snapshots/{snap}?path=/")
+        },
         plan_key: plan.into(),
         error: err.into(),
         detail: detail.into(),
@@ -111,26 +109,20 @@ fn render_screenshot_pages() {
     let write = |name: &str, html: String| {
         let html = html
             .replacen(r#"<html lang="en">"#, r#"<html lang="en" data-theme="light">"#, 1)
-            .replace(&format!(r#"<link rel="stylesheet" href="{}">"#, asset_url("app.css")), &format!("<style>{css}</style>"))
-            .replace(&format!(r#"<script src="{}" defer></script>"#, asset_url("app.js")), &format!("<script>{js}</script>"));
+            .replace(
+                &format!(r#"<link rel="stylesheet" href="{}">"#, asset_url("app.css")),
+                &format!("<style>{css}</style>"),
+            )
+            .replace(
+                &format!(r#"<script src="{}" defer></script>"#, asset_url("app.js")),
+                &format!("<script>{js}</script>"),
+            );
         std::fs::write(format!("{out}/{name}.html"), html).unwrap();
     };
 
     // ---- Dashboard
     let paired = vec![
-        nv(
-            "nas",
-            "linux",
-            "192.168.1.10",
-            true,
-            4,
-            3,
-            0,
-            3,
-            ("up to date (rev 14)", "ok"),
-            "oooooooooooooo",
-            vec![],
-        ),
+        nv("nas", "linux", "192.168.1.10", true, 4, 3, 0, 3, ("up to date (rev 14)", "ok"), "oooooooooooooo", vec![]),
         nv(
             "studio-mac",
             "macos",
@@ -201,25 +193,8 @@ fn render_screenshot_pages() {
         seen: ago(95),
         fleet: String::new(),
     }];
-    let body = DashboardBody {
-        kpis,
-        alerts,
-        paired,
-        pending,
-        foreign: vec![],
-    }
-    .render()
-    .unwrap();
-    write(
-        "dashboard",
-        DashboardTpl {
-            nav: "dashboard",
-            flash: Flash::default(),
-            body,
-        }
-        .render()
-        .unwrap(),
-    );
+    let body = DashboardBody { kpis, alerts, paired, pending, foreign: vec![] }.render().unwrap();
+    write("dashboard", DashboardTpl { nav: "dashboard", flash: Flash::default(), body }.render().unwrap());
 
     // ---- Node page
     let node = || {
@@ -237,36 +212,33 @@ fn render_screenshot_pages() {
             vec![run("home", "pcloud", "64", "2.1 GiB / 3.3 GiB · running for 4 min")],
         )
     };
-    let plan =
-        |name: &str, src: &str, tgt: &str, sched: &str, cond: &str, last: i64, st: (&'static str, &'static str), next: i64, note: &str| {
-            let (schedule, schedule_tip) = schedule_text(sched);
-            PlanView {
-                name: name.into(),
-                source: src.into(),
-                target: tgt.into(),
-                schedule,
-                schedule_tip,
-                conditions: cond.into(),
-                last_success: ago(last),
-                status: st.0,
-                status_class: st.1,
-                next_due: due(next),
-                note: note.into(),
-                enabled: true,
-            }
-        };
+    let plan = |name: &str,
+                src: &str,
+                tgt: &str,
+                sched: &str,
+                cond: &str,
+                last: i64,
+                st: (&'static str, &'static str),
+                next: i64,
+                note: &str| {
+        let (schedule, schedule_tip) = schedule_text(sched);
+        PlanView {
+            name: name.into(),
+            source: src.into(),
+            target: tgt.into(),
+            schedule,
+            schedule_tip,
+            conditions: cond.into(),
+            last_success: ago(last),
+            status: st.0,
+            status_class: st.1,
+            next_due: due(next),
+            note: note.into(),
+            enabled: true,
+        }
+    };
     let plans = vec![
-        plan(
-            "home",
-            "home",
-            "pcloud",
-            "cron \"0 1 * * *\"",
-            "",
-            13 * 3600,
-            ("running", "run"),
-            11 * 3600,
-            "",
-        ),
+        plan("home", "home", "pcloud", "cron \"0 1 * * *\"", "", 13 * 3600, ("running", "run"), 11 * 3600, ""),
         plan(
             "projects",
             "projects",
@@ -300,36 +272,8 @@ fn render_screenshot_pages() {
         maint("Data check", "verify", "cron \"0 7 1 * *\"", Some(1_000), 30 * 86_400),
     ];
     let jobs = vec![
-        job(
-            128,
-            "projects",
-            "schedule",
-            2 * 3600,
-            "41 s",
-            ("ok", "ok"),
-            "37",
-            "214 MiB",
-            "88",
-            0,
-            "9f3c2a71",
-            "",
-            "",
-        ),
-        job(
-            127,
-            "home",
-            "schedule",
-            13 * 3600,
-            "6 min",
-            ("ok", "ok"),
-            "1204",
-            "1.4 GiB",
-            "92",
-            0,
-            "4be81d0c",
-            "",
-            "",
-        ),
+        job(128, "projects", "schedule", 2 * 3600, "41 s", ("ok", "ok"), "37", "214 MiB", "88", 0, "9f3c2a71", "", ""),
+        job(127, "home", "schedule", 13 * 3600, "6 min", ("ok", "ok"), "1204", "1.4 GiB", "92", 0, "4be81d0c", "", ""),
         job(
             126,
             "projects",
@@ -386,7 +330,11 @@ fn render_screenshot_pages() {
             ev(171, 4 * 86_400, "Woke from sleep (9 h 40 min)"),
             ev(150, 9 * 86_400, "Configuration loaded (rev 13, epoch 3, 2 plans)"),
             ev(149, 9 * 86_400 + 60, "Repo created on kdrive"),
-            ev(148, 9 * 86_400 + 90, "Repo password for kdrive generated (/var/lib/skytender/kdrive.pass) – back it up!"),
+            ev(
+                148,
+                9 * 86_400 + 90,
+                "Repo password for kdrive generated (/var/lib/skytender/kdrive.pass) – back it up!",
+            ),
         ],
         older: Some(148),
         placeholder: true,
@@ -533,9 +481,24 @@ fn render_screenshot_pages() {
             data: "/var/lib/skytender-server".into(),
             host: "skytender.local".into(),
             recent_alerts: vec![
-                (t(3 * 3600), "open".into(), "studio-mac".into(), "Plan documents failed twice in a row: rclone: invalid_grant".into()),
-                (t(2 * 86_400), format!("resolved {}", t(2 * 86_400 - 1800)), "workstation".into(), "Plan home failed twice in a row: rclone: 503 Service Unavailable".into()),
-                (t(6 * 86_400), format!("resolved {}", t(5 * 86_400)), "homelab-vm".into(), "Node unreachable for more than 168 h".into()),
+                (
+                    t(3 * 3600),
+                    "open".into(),
+                    "studio-mac".into(),
+                    "Plan documents failed twice in a row: rclone: invalid_grant".into(),
+                ),
+                (
+                    t(2 * 86_400),
+                    format!("resolved {}", t(2 * 86_400 - 1800)),
+                    "workstation".into(),
+                    "Plan home failed twice in a row: rclone: 503 Service Unavailable".into(),
+                ),
+                (
+                    t(6 * 86_400),
+                    format!("resolved {}", t(5 * 86_400)),
+                    "homelab-vm".into(),
+                    "Node unreachable for more than 168 h".into(),
+                ),
             ],
         }
         .render()
@@ -555,13 +518,6 @@ fn render_screenshot_pages() {
     };
     write(
         "target",
-        TargetFormTpl {
-            nav: "targets",
-            original: "pcloud".into(),
-            err: String::new(),
-            f,
-        }
-        .render()
-        .unwrap(),
+        TargetFormTpl { nav: "targets", original: "pcloud".into(), err: String::new(), f }.render().unwrap(),
     );
 }

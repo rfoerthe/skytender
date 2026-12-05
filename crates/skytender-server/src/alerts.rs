@@ -12,9 +12,9 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
-use skytender_proto::config::Plan;
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use croner::Cron;
+use skytender_proto::config::Plan;
 
 use crate::State;
 use crate::db::NodeState;
@@ -104,7 +104,9 @@ pub async fn evaluate(st: &State) {
             if let Some(limit) = overdue_threshold(p, now) {
                 let since = ps.and_then(|x| x.last_success).or(n.paired_at).unwrap_or(now);
                 if now - since > limit {
-                    let last = ps.and_then(|x| x.last_success).map(|t| t.with_timezone(&Local).format("%m-%d %H:%M").to_string());
+                    let last = ps
+                        .and_then(|x| x.last_success)
+                        .map(|t| t.with_timezone(&Local).format("%m-%d %H:%M").to_string());
                     want.push(Want {
                         key: format!("overdue:{}:{}", n.id, p.name),
                         kind: "overdue",
@@ -255,8 +257,12 @@ pub async fn clear(st: &State, key: &str) {
     match st.db.clear_alert(key) {
         Ok(Some(a)) => {
             tracing::info!(key, "alert cleared: {}", a.message);
-            crate::mail::notify(st, &format!("[Skytender] OK: {}", short(&a.message)), &format!("Resolved: {}", a.message))
-                .await;
+            crate::mail::notify(
+                st,
+                &format!("[Skytender] OK: {}", short(&a.message)),
+                &format!("Resolved: {}", a.message),
+            )
+            .await;
         }
         Ok(None) => {}
         Err(e) => tracing::error!("closing alert: {e:#}"),

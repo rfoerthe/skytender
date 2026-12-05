@@ -13,6 +13,8 @@ use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
+use http::StatusCode;
+use serde::Deserialize;
 use skytender_pki::identity::Role;
 use skytender_pki::net::{Peer, TlsMode};
 use skytender_pki::pairing::{self, LABEL_AGENT, LABEL_SERVER, SessionKey};
@@ -20,10 +22,8 @@ use skytender_proto::api::{
     AgentInfo, LsEntry, ManagedConfig, Message, NodeStatus, PairFinishRequest, PairStartRequest, PairStartResponse,
     RestoreRequest, SnapshotInfo,
 };
-use skytender_proto::status::JobKind;
 use skytender_proto::event::Event;
-use http::StatusCode;
-use serde::Deserialize;
+use skytender_proto::status::JobKind;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::control::{ControlMsg, ErrorKind, Request};
@@ -147,7 +147,11 @@ fn require(_st: &ApiState, peer: &Peer, write: bool) -> ApiResult<()> {
 /// Records the last contact from a **current** server: fleet certificate with role
 /// server/standby and an epoch (header) at least as high as the known one. A demoted
 /// old server doesn't count – otherwise the mail fallback would stay silent.
-async fn record_contact(State(st): State<Arc<ApiState>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn record_contact(
+    State(st): State<Arc<ApiState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let server = req.extensions().get::<Peer>().and_then(|p| p.identity.as_ref()).is_some_and(|i| i.role.is_server());
     let epoch = req.headers().get("x-cbackup-epoch").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
     if server && epoch.is_some_and(|e| e >= crate::config::read_seen_epoch(&st.state_dir)) {
@@ -167,7 +171,10 @@ fn check_role(peer: &Peer, write: bool) -> ApiResult<()> {
 
 async fn send(st: &ApiState, req: Request) -> ApiResult<crate::control::Response> {
     let (tx, rx) = oneshot::channel();
-    st.ctl.send((req, tx)).await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "agent is shutting down"))?;
+    st.ctl
+        .send((req, tx))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "agent is shutting down"))?;
     rx.await.map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "agent is shutting down"))
 }
 
@@ -213,8 +220,7 @@ async fn pair_start(
         }
     }
     let code = id.code.clone().ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "no pairing code"))?;
-    let peer_msg =
-        hex::decode(&req.spake).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "spake is not hex"))?;
+    let peer_msg = hex::decode(&req.spake).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "spake is not hex"))?;
     let (ex, msg) = pairing::start(&code)?;
     let key = ex.finish(&peer_msg).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let agent_fp = id.cert_fingerprint()?;
@@ -246,7 +252,8 @@ async fn pair_finish(
     let fleet = {
         let mut id = lock(&st.identity);
         let agent_fp = id.cert_fingerprint()?;
-        let tag = hex::decode(&req.confirm).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "confirm is not hex"))?;
+        let tag =
+            hex::decode(&req.confirm).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "confirm is not hex"))?;
         if !p.key.verify(LABEL_SERVER, &agent_fp, &server_fp, &tag) {
             tracing::warn!(peer = %peer.addr, "Pairing confirmation failed (wrong code or man in the middle)");
             return Err(ApiError::new(StatusCode::FORBIDDEN, "confirmation failed"));
@@ -296,7 +303,9 @@ async fn apply_config(
     }
     let cfg: ManagedConfig = match serde_json::from_slice(&body) {
         Ok(c) => c,
-        Err(e) => return ApiError::new(StatusCode::BAD_REQUEST, format!("unreadable configuration: {e}")).into_response(),
+        Err(e) => {
+            return ApiError::new(StatusCode::BAD_REQUEST, format!("unreadable configuration: {e}")).into_response();
+        }
     };
     let r = match send(&st, Request::ApplyConfig { config: Box::new(cfg) }).await {
         Ok(r) => r,
@@ -372,7 +381,9 @@ async fn ls(
     }
     let a = repo_access(&st, &target).await?;
     let path = q.path.unwrap_or_else(|| "/".into());
-    Ok(Json(a.tools.ls(&a.repo, &id, &path).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?))
+    Ok(Json(
+        a.tools.ls(&a.repo, &id, &path).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?,
+    ))
 }
 
 async fn restore(
@@ -447,7 +458,8 @@ async fn cert_install(
     let mut id = lock(&st.identity);
     id.store_renewed(&c.pem).map_err(|e| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")))?;
     *st.tls.write().unwrap_or_else(|e| e.into_inner()) = id.tls_mode()?;
-    let until = id.cert_not_after().and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.date_naive().to_string());
+    let until =
+        id.cert_not_after().and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.date_naive().to_string());
     tracing::info!(peer = %peer.addr, until = until.as_deref().unwrap_or("?"), "Certificate renewed");
     Ok(Json(Message { message: format!("certificate renewed, valid until {}", until.unwrap_or_default()) }))
 }

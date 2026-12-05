@@ -96,7 +96,11 @@ mod tests {
         fs::create_dir_all(lib_old.join("identity")).unwrap();
         fs::create_dir_all(&srv_old).unwrap();
         fs::create_dir_all(&etc_new).unwrap(); // empty, as left by tmpfiles
-        let pairs = vec![(etc_old.clone(), etc_new.clone()), (lib_old.clone(), lib_new.clone()), (srv_old.clone(), srv_new.clone())];
+        let pairs = vec![
+            (etc_old.clone(), etc_new.clone()),
+            (lib_old.clone(), lib_new.clone()),
+            (srv_old.clone(), srv_new.clone()),
+        ];
 
         let done = run(&pairs).unwrap();
         assert_eq!(done.len(), 4, "{done:?}");

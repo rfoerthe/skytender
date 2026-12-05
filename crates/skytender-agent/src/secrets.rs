@@ -13,11 +13,7 @@ pub async fn rclone_config_path(cfg: &Loaded) -> Option<PathBuf> {
         return Some(p.clone());
     }
     let out = Command::new(&cfg.rclone).args(["config", "file"]).output().await.ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with('/'))
-        .map(PathBuf::from)
+    String::from_utf8_lossy(&out.stdout).lines().map(str::trim).find(|l| l.starts_with('/')).map(PathBuf::from)
 }
 
 pub async fn collect(cfg: &Loaded) -> NodeSecrets {

@@ -10,11 +10,11 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use skytender_pki::ca::FleetCa;
 use skytender_pki::identity::Role;
 use skytender_pki::sealed;
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::fleet::Fleet;
@@ -88,7 +88,10 @@ pub fn import(bytes: &[u8], passphrase: &str, data: &Path, opts: &ImportOptions)
     let mut admin_password = None;
     match (&b.db, opts.ca_only) {
         (Some(hexdb), false) => {
-            skytender_agent::config::write_private_file(&db_path, &hex::decode(hexdb).context("DB in bundle is corrupt")?)?;
+            skytender_agent::config::write_private_file(
+                &db_path,
+                &hex::decode(hexdb).context("DB in bundle is corrupt")?,
+            )?;
         }
         _ => {
             let db = Db::open(&db_path)?;
@@ -151,7 +154,8 @@ mod tests {
 
         // standby: role standby, epoch stays, source stored
         let s = d.path().join("s");
-        let r = import(&bundle, pw, &s, &ImportOptions { standby: Some("laptop:8444".into()), ca_only: false }).unwrap();
+        let r =
+            import(&bundle, pw, &s, &ImportOptions { standby: Some("laptop:8444".into()), ca_only: false }).unwrap();
         assert_eq!((r.mode, r.epoch), (Mode::Standby, 4));
         assert_eq!(Fleet::load(&s).unwrap().role, Role::Standby);
         let rf = RoleFile::load(&s).unwrap();

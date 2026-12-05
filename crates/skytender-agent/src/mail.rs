@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use skytender_proto::api::SmtpConfig;
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use skytender_proto::api::SmtpConfig;
 
 pub async fn send(cfg: &SmtpConfig, subject: &str, body: &str) -> Result<()> {
     if !cfg.configured() {

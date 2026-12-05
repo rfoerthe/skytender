@@ -9,9 +9,9 @@
 //! * [`control`]  – local control protocol for the CLI
 //! * [`platform`] – power, keep-awake, default excludes
 
+pub mod api;
 pub mod config;
 pub mod control;
-pub mod api;
 pub mod daemon;
 pub mod identity;
 pub mod job;

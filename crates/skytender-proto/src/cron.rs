@@ -37,19 +37,12 @@ pub fn describe(expr: &str) -> Option<String> {
             let mut v: Vec<u32> = v.into_iter().map(|d| d % 7).collect();
             v.sort_unstable();
             v.dedup();
-            if v.len() == 7 {
-                Field::Any
-            } else {
-                Field::List(v)
-            }
+            if v.len() == 7 { Field::Any } else { Field::List(v) }
         }
         f => f,
     };
     // Day-of-month and weekday restrict, month narrows — steps there are rare.
-    if matches!(dom, Field::Step(_))
-        || matches!(mon, Field::Step(_))
-        || matches!(dow, Field::Step(_))
-    {
+    if matches!(dom, Field::Step(_)) || matches!(mon, Field::Step(_)) || matches!(dow, Field::Step(_)) {
         return None;
     }
 
@@ -62,32 +55,18 @@ pub fn describe(expr: &str) -> Option<String> {
             // Sub-daily repetition: only plain or weekday-restricted days.
             match (&dom, &mon, &dow) {
                 (Field::Any, Field::Any, Field::Any) => Some(every),
-                (Field::Any, Field::Any, Field::List(d)) => {
-                    Some(format!("{every} on {}", weekdays(d)))
-                }
+                (Field::Any, Field::Any, Field::List(d)) => Some(format!("{every} on {}", weekdays(d))),
                 _ => None,
             }
         }
     }
 }
 
-const MONTHS: [&str; 12] = [
-    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-];
+const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const WEEKDAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-const MONTH_NAMES: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
+const MONTH_NAMES: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_PLURALS: [&str; 7] = [
-    "Sundays",
-    "Mondays",
-    "Tuesdays",
-    "Wednesdays",
-    "Thursdays",
-    "Fridays",
-    "Saturdays",
-];
+const DAY_PLURALS: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
 
 #[derive(Debug, PartialEq)]
 enum Field {
@@ -154,37 +133,23 @@ enum Time {
 fn time_phrase(m: &Field, h: &Field) -> Option<Time> {
     Some(match (m, h) {
         (Field::Any, Field::Any) => Time::Repeating("every minute".into()),
-        (Field::Step(n), Field::Any) if 60 % n == 0 => {
-            Time::Repeating(format!("every {n} minutes"))
-        }
+        (Field::Step(n), Field::Any) if 60 % n == 0 => Time::Repeating(format!("every {n} minutes")),
         (Field::List(ms), Field::Any) => Time::Repeating(match ms[..] {
             [0] => "every hour".into(),
-            _ => format!(
-                "every hour at {}",
-                join(&ms.iter().map(|m| format!(":{m:02}")).collect::<Vec<_>>())
-            ),
+            _ => format!("every hour at {}", join(&ms.iter().map(|m| format!(":{m:02}")).collect::<Vec<_>>())),
         }),
-        (Field::List(ms), Field::Step(n)) if ms.len() == 1 && 24 % n == 0 => {
-            Time::Repeating(match ms[0] {
-                0 => format!("every {n} hours"),
-                m => format!("every {n} hours at :{m:02}"),
-            })
-        }
+        (Field::List(ms), Field::Step(n)) if ms.len() == 1 && 24 % n == 0 => Time::Repeating(match ms[0] {
+            0 => format!("every {n} hours"),
+            m => format!("every {n} hours at :{m:02}"),
+        }),
         (Field::List(ms), Field::List(hs)) if ms.len() * hs.len() <= 4 => {
-            let times: Vec<String> = hs
-                .iter()
-                .flat_map(|h| ms.iter().map(move |m| format!("{h:02}:{m:02}")))
-                .collect();
+            let times: Vec<String> = hs.iter().flat_map(|h| ms.iter().map(move |m| format!("{h:02}:{m:02}"))).collect();
             Time::At(join(&times))
         }
         // One minute, a consecutive block of hours: "every hour from 08:00 to 17:00".
-        (Field::List(ms), Field::List(hs))
-            if ms.len() == 1 && hs.windows(2).all(|w| w[1] == w[0] + 1) =>
-        {
+        (Field::List(ms), Field::List(hs)) if ms.len() == 1 && hs.windows(2).all(|w| w[1] == w[0] + 1) => {
             let (first, last, m) = (hs[0], hs[hs.len() - 1], ms[0]);
-            Time::Repeating(format!(
-                "every hour from {first:02}:{m:02} to {last:02}:{m:02}"
-            ))
+            Time::Repeating(format!("every hour from {first:02}:{m:02} to {last:02}:{m:02}"))
         }
         _ => return None,
     })
@@ -319,10 +284,7 @@ mod tests {
         assert_eq!(d("0 7 22 * *"), "monthly on the 22nd at 07:00");
         assert_eq!(d("0 7 13 * *"), "monthly on the 13th at 07:00");
         assert_eq!(d("0 2 1 1 *"), "yearly on Jan 1 at 02:00");
-        assert_eq!(
-            d("0 2 1 1,4,7,10 *"),
-            "on the 1st of Jan, Apr, Jul and Oct at 02:00"
-        );
+        assert_eq!(d("0 2 1 1,4,7,10 *"), "on the 1st of Jan, Apr, Jul and Oct at 02:00");
         assert_eq!(d("0 2 * 12 *"), "daily in Dec at 02:00");
         assert_eq!(d("0 2 * 12 0"), "Sundays in Dec at 02:00");
     }

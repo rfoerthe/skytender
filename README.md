@@ -277,6 +277,7 @@ Server (/var/lib/skytender-server, user skytender)
 ```bash
 cargo test                      # all tests (workspace)
 cargo clippy --all-targets      # lints
+cargo fmt --all                 # format (settings in rustfmt.toml)
 cargo build --release           # target/release/skytender
 ```
 

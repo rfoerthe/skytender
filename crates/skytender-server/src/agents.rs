@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use http::{Method, StatusCode};
 use skytender_pki::identity::{Role, fingerprint, identity_of, node_dns};
 use skytender_pki::net::{Conn, HttpError};
 use skytender_pki::pairing::{self, LABEL_AGENT, LABEL_SERVER};
@@ -13,7 +14,6 @@ use skytender_proto::api::{
     PairStartResponse, RcloneTokens, RestoreRequest, SnapshotInfo,
 };
 use skytender_proto::event::Event;
-use http::{Method, StatusCode};
 
 use crate::State;
 use crate::db::{NodeRow, NodeState};
@@ -120,7 +120,12 @@ pub fn build_config(st: &State, node: &NodeRow) -> Result<ManagedConfig> {
         settings: ManagedSettings {
             max_parallel_jobs: node.max_parallel_jobs.max(1),
             fallback_mail_after: Duration::from_secs(
-                60 * st.db.setting("agent_fallback_minutes")?.and_then(|s| s.parse::<u64>().ok()).unwrap_or(24 * 60).max(1),
+                60 * st
+                    .db
+                    .setting("agent_fallback_minutes")?
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(24 * 60)
+                    .max(1),
             ),
             ..Default::default()
         },

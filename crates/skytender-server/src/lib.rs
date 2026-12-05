@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use skytender_pki::discovery::{self, BrowseEvent};
 use skytender_pki::net::TlsMode;
-use chrono::{DateTime, Utc};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 
@@ -300,7 +300,9 @@ pub async fn run(data: PathBuf, listen: SocketAddr, api_listen: SocketAddr) -> R
     }
 
     // server API (replication), mTLS required
-    let l = tokio::net::TcpListener::bind(api_listen).await.with_context(|| format!("binding server API to {api_listen}"))?;
+    let l = tokio::net::TcpListener::bind(api_listen)
+        .await
+        .with_context(|| format!("binding server API to {api_listen}"))?;
     let api_st = st.clone();
     let api_tls: skytender_pki::net::TlsSource = Arc::new(move || TlsMode { config: api_st.api_tls(), trusted: true });
     tokio::spawn(skytender_pki::net::serve(l, api_tls, replica::router(st.clone())));

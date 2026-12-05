@@ -13,11 +13,11 @@
 use std::str::FromStr;
 use std::time::Duration;
 
+use chrono::{DateTime, Local, TimeZone, Utc};
+use croner::Cron;
 use skytender_proto::TimeWindow;
 use skytender_proto::config::{Conditions, Schedule};
 use skytender_proto::status::{JobStatus, PowerInfo, Trigger};
-use chrono::{DateTime, Local, TimeZone, Utc};
-use croner::Cron;
 
 /// Persisted state of a plan (table `plan_state`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -93,8 +93,7 @@ impl CompiledSchedule {
                 match st.last_slot {
                     None => Decision::InitSlot(latest),
                     Some(served) if latest > served => {
-                        let trigger =
-                            if now - latest > CATCH_UP_GRACE { Trigger::CatchUp } else { Trigger::Schedule };
+                        let trigger = if now - latest > CATCH_UP_GRACE { Trigger::CatchUp } else { Trigger::Schedule };
                         Decision::Due { trigger, slot: Some(latest) }
                     }
                     Some(_) => match retry_at(st, retry, true) {
@@ -130,10 +129,8 @@ impl CompiledSchedule {
         }
         match self {
             CompiledSchedule::Cron(cron) => {
-                let next = cron
-                    .find_next_occurrence(&now.with_timezone(&Local), false)
-                    .ok()
-                    .map(|t| t.with_timezone(&Utc));
+                let next =
+                    cron.find_next_occurrence(&now.with_timezone(&Local), false).ok().map(|t| t.with_timezone(&Utc));
                 let retry = retry_at(st, retry, true).filter(|_| st.last_slot.is_some());
                 match (next, retry) {
                     (Some(n), Some(r)) => Some(n.min(r)),
@@ -156,9 +153,7 @@ impl CompiledSchedule {
 
 /// Latest cron slot ≤ `now` (evaluated in local time).
 fn latest_slot(cron: &Cron, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    cron.find_previous_occurrence(&now.with_timezone(&Local), true)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
+    cron.find_previous_occurrence(&now.with_timezone(&Local), true).ok().map(|t| t.with_timezone(&Utc))
 }
 
 /// When a retry is allowed after a failure/interruption.
@@ -218,7 +213,6 @@ pub fn blocked_by(
     }
     None
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -384,10 +378,7 @@ mod tests {
         // Windows that reliably exclude or include the current local time
         let now = Utc::now();
         let t = now.with_timezone(&Local).time();
-        let out = TimeWindow {
-            start: t + TimeDelta::hours(2),
-            end: t + TimeDelta::hours(3),
-        };
+        let out = TimeWindow { start: t + TimeDelta::hours(2), end: t + TimeDelta::hours(3) };
         let inside = TimeWindow { start: t - TimeDelta::minutes(30), end: t + TimeDelta::minutes(30) };
         let mk = |w| CompiledSchedule::Every { every: Duration::from_secs(3600), window: Some(w) };
         assert_eq!(mk(out).evaluate(&PlanState::default(), now, RETRY), Decision::Idle);

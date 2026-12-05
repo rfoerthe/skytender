@@ -1,0 +1,6 @@
+# Chosen to stay close to the hand-written style the code had before rustfmt
+# was adopted: wide lines, and short calls/struct literals kept on one line.
+edition = "2024"
+style_edition = "2024"
+max_width = 120
+use_small_heuristics = "Max"
