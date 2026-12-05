@@ -376,13 +376,28 @@ fn render_screenshot_pages() {
             "",
         ),
     ];
-    let events = vec![EventView {
-        time: ago(240),
-        text: "home: started (schedule)".into(),
-    }];
+    let ev = |seq: i64, secs: i64, text: &str| EventView { seq, time: ago(secs), text: text.into() };
+    let events = NodeEvents {
+        events: vec![
+            ev(212, 3_600, "Woke from sleep (7 h 12 min)"),
+            ev(198, 90_000, "Configuration loaded (rev 14, epoch 3, 2 plans)"),
+            ev(197, 90_100, "Agent 0.5.0 started"),
+            ev(196, 90_200, "Agent stopped"),
+            ev(171, 4 * 86_400, "Woke from sleep (9 h 40 min)"),
+            ev(150, 9 * 86_400, "Configuration loaded (rev 13, epoch 3, 2 plans)"),
+            ev(149, 9 * 86_400 + 60, "Repo created on kdrive"),
+            ev(148, 9 * 86_400 + 90, "Repo password for kdrive generated (/var/lib/skytender/kdrive.pass) – back it up!"),
+        ],
+        older: Some(148),
+        placeholder: true,
+        runs: false,
+    }
+    .render()
+    .unwrap();
     let body = NodeBody {
         node: node(),
         plans,
+        maint_badge: maint_badge(&maint),
         maint,
         targets: vec!["kdrive".into(), "pcloud".into()],
         jobs,
@@ -393,7 +408,6 @@ fn render_screenshot_pages() {
         runs_problems: 1,
         filter: RunsQuery::default(),
         filter_plans: vec![("home".into(), "home".into()), ("projects".into(), "projects".into())],
-        events,
     }
     .render()
     .unwrap();
@@ -430,6 +444,7 @@ fn render_screenshot_pages() {
             remotes: "pcloud, kdrive".into(),
             version: "0.5.0".into(),
             body,
+            events,
         }
         .render()
         .unwrap(),

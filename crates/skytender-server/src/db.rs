@@ -157,6 +157,17 @@ fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Which events [`Db::events_page`] returns.
+#[derive(Clone, Debug, Default)]
+pub struct EventFilter {
+    /// Only events older than this sequence number (the next page down).
+    pub before: Option<i64>,
+    /// Only events newer than this sequence number (what arrived since the last refresh).
+    pub after: Option<i64>,
+    /// Include run starts and ends (`job_started`, `job_finished`); "Recent runs" lists them too.
+    pub runs: bool,
+}
+
 /// Setting `history_days`: runs and events older than this are deleted (0 = keep everything).
 pub const HISTORY_DAYS_KEY: &str = "history_days";
 pub const DEFAULT_HISTORY_DAYS: u32 = 180;
@@ -178,9 +189,11 @@ pub struct RunFilter {
 }
 
 /// A successful backup that found nothing new or changed. Records without file counts
-/// (older agents) don't count as unchanged.
+/// (older agents) don't count as unchanged, nor do runs started by hand ("Back up now"):
+/// whoever started one wants to see its result.
 const UNCHANGED: &str = "COALESCE(status = 'success' AND COALESCE(json_extract(body, '$.kind'), 'backup') = 'backup' \
-    AND json_extract(body, '$.files_new') = 0 AND json_extract(body, '$.files_changed') = 0, 0)";
+    AND json_extract(body, '$.files_new') = 0 AND json_extract(body, '$.files_changed') = 0 \
+    AND json_extract(body, '$.trigger') != 'manual', 0)";
 
 impl RunFilter {
     /// WHERE condition and its positional arguments.
@@ -642,10 +655,23 @@ impl Db {
         Ok((jobs, events))
     }
 
+    #[cfg(test)]
     pub fn recent_events(&self, node: &str, limit: usize) -> Result<Vec<Event>> {
+        self.events_page(node, &EventFilter { runs: true, ..EventFilter::default() }, limit)
+    }
+
+    /// Up to `limit` of a Node's events, newest first, as narrowed by `f`.
+    pub fn events_page(&self, node: &str, f: &EventFilter, limit: usize) -> Result<Vec<Event>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT body FROM events WHERE node_id = ?1 ORDER BY seq DESC LIMIT ?2")?;
-        let rows = st.query_map(params![node, limit as i64], |r| from_json(&r.get::<_, String>(0)?))?;
+        let mut st = c.prepare(
+            "SELECT body FROM events WHERE node_id = ?1
+               AND (?2 IS NULL OR seq < ?2) AND (?3 IS NULL OR seq > ?3)
+               AND (?4 OR kind NOT IN ('job_started', 'job_finished'))
+             ORDER BY seq DESC LIMIT ?5",
+        )?;
+        let rows = st.query_map(params![node, f.before, f.after, f.runs, limit as i64], |r| {
+            from_json(&r.get::<_, String>(0)?)
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -840,6 +866,17 @@ mod tests {
     }
 
     #[test]
+    fn manual_runs_are_never_hidden_as_unchanged() {
+        let db = Db::open_in_memory().unwrap();
+        let unchanged = r#","files_new":0,"files_changed":0"#;
+        db.insert_events("n", &[run(1, "home", "success", 0, unchanged), run(2, "home", "success", 0, unchanged)]).unwrap();
+        db.c().execute("UPDATE jobs SET body = json_set(body, '$.trigger', 'manual') WHERE id = 2", []).unwrap();
+        let hide = RunFilter { hide_unchanged: true, ..RunFilter::default() };
+        assert_eq!(ids(&db, &hide), [2], "the scheduled run is hidden, the manual one isn't");
+        assert_eq!(db.job_count("n", &hide).unwrap(), 1);
+    }
+
+    #[test]
     fn prune_history_keeps_problems_and_newest() {
         let db = Db::open_in_memory().unwrap();
         db.insert_events(
@@ -857,6 +894,22 @@ mod tests {
         assert_eq!((runs, events), (1, 4));
         assert_eq!(ids(&db, &RunFilter::default()), [3, 2, 4, 5]);
         assert_eq!(db.recent_events("n", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn event_pages() {
+        let db = Db::open_in_memory().unwrap();
+        let woke = |seq: i64| Event { seq, ts: Utc::now(), kind: EventKind::Woke { slept_secs: 60 } };
+        db.insert_events("n", &[woke(1), run(2, "home", "success", 0, ""), woke(3), woke(4), run(5, "home", "failed", 0, "")])
+            .unwrap();
+        let seqs = |f: EventFilter, limit: usize| -> Vec<i64> {
+            db.events_page("n", &f, limit).unwrap().iter().map(|e| e.seq).collect()
+        };
+        assert_eq!(seqs(EventFilter::default(), 10), [4, 3, 1]);
+        assert_eq!(seqs(EventFilter { runs: true, ..EventFilter::default() }, 10), [5, 4, 3, 2, 1]);
+        assert_eq!(seqs(EventFilter { runs: true, ..EventFilter::default() }, 2), [5, 4]);
+        assert_eq!(seqs(EventFilter { before: Some(4), ..EventFilter::default() }, 10), [3, 1]);
+        assert_eq!(seqs(EventFilter { after: Some(3), runs: true, ..EventFilter::default() }, 10), [5, 4]);
     }
 
     fn toml_target() -> Target {

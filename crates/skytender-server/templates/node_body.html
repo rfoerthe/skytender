@@ -41,9 +41,10 @@
 
 {% if !maint.is_empty() || !targets.is_empty() %}
 <section>
-  <h2>Maintenance &amp; Snapshots</h2>
+  <h2><button type="button" class="link toggle section" data-toggle="maint" data-toggle-persist aria-expanded="false" title="Show/hide maintenance and snapshots"><svg class="i"><use href="#i-chevron"/></svg></button>Maintenance &amp; Snapshots{% if let Some((class, text)) = maint_badge %} <span class="badge {{ class }}">{{ text }}</span>{% endif %}</h2>
+  <div data-toggled="maint" hidden>
   <p class="muted">Browse and restore snapshots:
-    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
+    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots" data-loading="Loading the snapshots on {{ t }}…"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
   {% if !maint.is_empty() %}
   <table class="compact">
     <thead><tr><th>Target</th><th>Task</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>
@@ -59,6 +60,7 @@
     </tbody>
   </table>
   {% endif %}
+  </div>
 </section>
 {% endif %}
 
@@ -97,7 +99,9 @@
       <option value="30d" {% if filter.period == "30d" %}selected{% endif %}>Last 30 days</option>
     </select>
     <input type="search" id="runs-q" name="q" value="{{ filter.q }}" placeholder="Run #, snapshot ID, error text…" aria-label="Search runs" autocomplete="off" spellcheck="false">
-    <label class="check" title="Successful backups that found no new or changed files (a search always includes them)"><input type="checkbox" name="unchanged" value="1" {% if filter.show_unchanged() %}checked{% endif %}> Show unchanged</label>
+    <label class="check" title="Scheduled backups that succeeded without finding new or changed files (runs started with “Back up now” and searches always include them)"><input type="checkbox" data-runs-unchanged {% if filter.show_unchanged() %}checked{% endif %}> Show unchanged</label>
+    {#- Ticked is the default and sends nothing; unticked sends unchanged=0 (app.js keeps this in step). #}
+    <input type="hidden" name="unchanged" value="{% if !filter.show_unchanged() %}0{% endif %}">
     <select name="per_page" aria-label="Runs per page" class="per-page">
       {% for n in [10, 25, 50, 100] %}<option value="{{ n }}" {% if filter.per_page() == *n %}selected{% endif %}>{{ n }} per page</option>{% endfor %}
     </select>
@@ -109,7 +113,7 @@
   {% endif %}
   {% if jobs.is_empty() %}
   <div class="empty slim"><strong>No runs match these filters</strong>
-    {% if !filter.show_unchanged() %}<p>Successful backups without changes are hidden – tick “Show unchanged” to list them too.</p>{% endif %}
+    {% if !filter.show_unchanged() %}<p>Scheduled backups without changes are hidden – tick “Show unchanged” to list them too.</p>{% endif %}
     <a class="button small secondary" href="/nodes/{{ node.id }}#runs" data-runs-set="" data-runs-reset>Reset filters</a></div>
   {% else %}
   <table class="compact">
@@ -120,9 +124,9 @@
         <td class="muted">{{ j.id }}</td>
         <td><a class="quiet" href="?plan={{ j.plan_key|urlencode }}#runs" data-runs-set="plan={{ j.plan_key|urlencode }}" title="Show only these runs">{{ j.plan }}</a></td>
         <td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
-        <td><span class="dot {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details">▸</button>{% endif %}</td>
+        <td><span class="dot {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details"><svg class="i"><use href="#i-chevron"/></svg></button>{% endif %}</td>
         <td class="right">{{ j.new_files }}</td><td class="right">{{ j.uploaded }}</td><td class="right">{{ j.mbit }}</td><td class="right">{{ j.retries }}</td>
-        <td>{% if j.snapshot_href.is_empty() %}<code>{{ j.snapshot }}</code>{% else %}<a href="{{ j.snapshot_href }}" title="Browse this snapshot"><code>{{ j.snapshot }}</code></a>{% endif %}</td>
+        <td>{% if j.snapshot_href.is_empty() %}<code>{{ j.snapshot }}</code>{% else %}<a href="{{ j.snapshot_href }}" title="Browse this snapshot" data-loading="Opening snapshot {{ j.snapshot }}…"><code>{{ j.snapshot }}</code></a>{% endif %}</td>
       </tr>
       {% if !j.error.is_empty() %}<tr class="error-row" data-toggled="run-{{ j.id }}" hidden><td></td><td colspan="10">{{ j.error }}</td></tr>
       {% else if !j.detail.is_empty() %}<tr class="detail-row"><td></td><td colspan="10">{{ j.detail }}</td></tr>{% endif %}
@@ -142,11 +146,4 @@
     {% endif %}
   </div>
   {% endif %}
-</section>
-
-<section>
-  <h2><button type="button" class="link toggle section" data-toggle="events" aria-expanded="false" title="Show/hide events">▸</button>Events</h2>
-  <ul class="events" data-toggled="events" hidden>
-  {% for e in events %}<li><span class="muted">{{ e.time }}</span> <span>{{ e.text }}</span></li>{% else %}<li class="muted">No events reported yet.</li>{% endfor %}
-  </ul>
 </section>

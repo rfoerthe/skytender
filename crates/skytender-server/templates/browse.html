@@ -2,23 +2,23 @@
 {% block title %}Snapshot {{ snap[..8] }} – {{ node_name }}{% endblock %}
 {% block content %}
 <p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> ›
-  <a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots">Snapshots on {{ target }}</a> › <code>{{ snap[..8] }}</code></p>
+  <a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots" data-loading="Loading the snapshots on {{ target }}…">Snapshots on {{ target }}</a> › <code>{{ snap[..8] }}</code></p>
 <h1>Restore from <code>{{ snap[..8] }}</code></h1>
 {% include "flash.html" %}
 {% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
 <p class="path">
-{% for (p, label) in crumbs %}<a href="?path={{ p|urlencode }}">{{ label }}</a>{% if !loop.last %}{% if !loop.first %}/{% endif %}{% endif %}{% endfor %}
+{% for (p, label) in crumbs %}<a href="?path={{ p|urlencode }}" data-loading="Opening {{ p }}…">{{ label }}</a>{% if !loop.last %}{% if !loop.first %}/{% endif %}{% endif %}{% endfor %}
 </p>
-<form method="post" action="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ snap }}/restore">
+<form method="post" action="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ snap }}/restore" data-loading="Starting the restore…">
 <input type="hidden" name="path" value="{{ path }}">
 <table class="compact browse">
   <thead><tr><th class="sel"></th><th>Name</th><th class="right">Size</th><th>Modified</th></tr></thead>
   <tbody>
-  {% if path != "/" %}<tr><td></td><td><a href="?path={{ parent|urlencode }}"><svg class="i"><use href="#i-folder"/></svg>..</a></td><td></td><td></td></tr>{% endif %}
+  {% if path != "/" %}<tr><td></td><td><a href="?path={{ parent|urlencode }}" data-loading="Opening {{ parent }}…"><svg class="i"><use href="#i-folder"/></svg>..</a></td><td></td><td></td></tr>{% endif %}
   {% for e in entries %}
     <tr>
       <td class="sel"><input type="checkbox" name="sel" value="{{ e.path }}"></td>
-      <td>{% if e.is_dir %}<a href="?path={{ e.path|urlencode }}"><svg class="i"><use href="#i-folder"/></svg>{{ e.name }}/</a>{% else %}<span class="file"><svg class="i"><use href="#i-file"/></svg>{{ e.name }}</span>{% endif %}</td>
+      <td>{% if e.is_dir %}<a href="?path={{ e.path|urlencode }}" data-loading="Opening {{ e.path }}…"><svg class="i"><use href="#i-folder"/></svg>{{ e.name }}/</a>{% else %}<span class="file"><svg class="i"><use href="#i-file"/></svg>{{ e.name }}</span>{% endif %}</td>
       <td class="right">{{ e.size }}</td><td class="muted">{{ e.mtime }}</td>
     </tr>
   {% endfor %}

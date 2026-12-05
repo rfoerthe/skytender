@@ -1,0 +1,3 @@
+{%- for e in events %}<li data-seq="{{ e.seq }}"><span class="muted">{{ e.time }}</span> <span>{{ e.text }}</span></li>{% endfor -%}
+{%- if events.is_empty() && placeholder %}<li class="muted none">{% if runs %}No events reported yet.{% else %}No events apart from runs – tick “Runs” to list them too.{% endif %}</li>{% endif -%}
+{%- if let Some(seq) = older %}<li class="more"><button type="button" class="small secondary" data-events-older="{{ seq }}">Load older</button></li>{% endif -%}

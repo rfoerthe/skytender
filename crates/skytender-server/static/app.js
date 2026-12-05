@@ -2,23 +2,42 @@
 (() => {
   // ---------------------------------------------------------------- Expand/collapse
   // button.toggle[data-toggle=KEY] shows and hides all elements with data-toggled=KEY
-  // (error rows in "Recent runs", the "Events" section). Collapsed by default; the state
-  // survives the periodic htmx refresh and page changes.
-  const open = new Set();
+  // (error rows in "Recent runs", "Maintenance & Snapshots", the "Events" column). Closed by
+  // default, open with data-toggle-default="open". The state survives the periodic htmx
+  // refresh and page changes; with data-toggle-persist it is also saved in the browser
+  // (node.html applies the saved state before the first paint). An element that opens gets
+  // a "toggle-open" event (the "Events" column reloads on it).
+  const SECTIONS_KEY = 'skytender-sections';
+  const state = new Map();
+  try {
+    const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY)) || {};
+    for (const [k, v] of Object.entries(saved)) state.set(k, !!v);
+  } catch { /* private mode or bad JSON: defaults */ }
+  const isOpen = (b) => state.has(b.dataset.toggle) ? state.get(b.dataset.toggle) : b.dataset.toggleDefault === 'open';
   const applyToggles = (root) => {
     root.querySelectorAll('button.toggle[data-toggle]').forEach((b) => {
-      const key = b.dataset.toggle;
-      const isOpen = open.has(key);
-      root.querySelectorAll(`[data-toggled="${key}"]`).forEach((el) => { el.hidden = !isOpen; });
-      b.textContent = isOpen ? '▾' : '▸';
-      b.setAttribute('aria-expanded', String(isOpen));
+      const open = isOpen(b);
+      document.querySelectorAll(`[data-toggled="${b.dataset.toggle}"]`).forEach((el) => {
+        const opened = el.hidden && open;
+        el.hidden = !open;
+        if (opened) el.dispatchEvent(new Event('toggle-open'));
+      });
+      b.setAttribute('aria-expanded', String(open));
     });
   };
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('button.toggle[data-toggle]');
+    // The whole heading of a collapsible section (and the collapsed "Events" rail) toggles too.
+    const b = e.target.closest('button.toggle[data-toggle]')
+      || (!e.target.closest('a, button, input, select, label') && e.target.closest('h2')?.querySelector(':scope > button.toggle.section'));
     if (!b) return;
-    const key = b.dataset.toggle;
-    if (open.has(key)) open.delete(key); else open.add(key);
+    state.set(b.dataset.toggle, !isOpen(b));
+    if (b.hasAttribute('data-toggle-persist')) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY)) || {};
+        saved[b.dataset.toggle] = state.get(b.dataset.toggle);
+        localStorage.setItem(SECTIONS_KEY, JSON.stringify(saved));
+      } catch { /* private mode: this page only */ }
+    }
     applyToggles(document);
   });
 
@@ -142,8 +161,8 @@
   // ---------------------------------------------------------------- Run filter
   // "Recent runs" keeps its view state in form#runs-filter (hx-preserve, so the 5 s refresh
   // leaves it alone) plus #runs-page. Links with data-runs-set="plan=x&status=ok" change the
-  // filter in place; data-runs-reset clears it first (except the page size). Their href is the
-  // same view as a plain page load. The address bar follows the filter, so a reload or a
+  // filter in place; data-runs-reset clears it first, except the display preferences page size
+  // and "Show unchanged". Their href is the same view as a plain page load. The address bar follows the filter, so a reload or a
   // bookmark shows the same runs.
   const RUNS_DEFAULTS = { per_page: '10' };
   const runsForm = () => document.getElementById('runs-filter');
@@ -156,6 +175,13 @@
     if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = value === el.value;
     else el.value = value; // inputs, selects and radio groups (RadioNodeList)
   };
+  // "Show unchanged" is ticked by default and then sends nothing; unticked, its hidden twin
+  // sends unchanged=0. Updated on "input", before the filter form's delayed request goes out.
+  document.addEventListener('input', (e) => {
+    if (!e.target.matches?.('[data-runs-unchanged]')) return;
+    const hidden = e.target.form?.elements.namedItem('unchanged');
+    if (hidden) hidden.value = e.target.checked ? '' : '0';
+  }, true);
   document.addEventListener('click', (e) => {
     const a = e.target.closest('[data-runs-set]');
     const form = runsForm();
@@ -163,7 +189,7 @@
     e.preventDefault();
     if (a.hasAttribute('data-runs-reset')) {
       for (const el of form.elements) {
-        if (!el.name || el.name === 'per_page') continue;
+        if (!el.name || el.name === 'per_page' || el.name === 'unchanged') continue;
         if (el.type === 'radio') el.checked = el.value === '';
         else if (el.type === 'checkbox') el.checked = false;
         else el.value = '';
@@ -200,10 +226,150 @@
     if (location.search !== search) history.replaceState(null, '', location.pathname + search + location.hash);
   };
 
+  // ---------------------------------------------------------------- Events column
+  // ul#node-events[data-events-url] on the node page. The server renders the newest page;
+  // every 5 s (while open and the tab is visible) the events newer than the top one go on
+  // top, so older pages loaded with "Load older" stay. "Runs" (#events-runs, unticked on
+  // every page load) includes run starts and ends and reloads the list. Each request carries a
+  // generation number: an answer for an outdated list (Runs switched meanwhile) is dropped.
+  const evList = () => document.getElementById('node-events');
+  const evRuns = () => document.getElementById('events-runs')?.checked ? '1' : '';
+  let evGen = 0;
+  let evBusy = false;
+  const evFetch = async (params) => {
+    const ul = evList();
+    const q = new URLSearchParams({ ...params, runs: evRuns() });
+    const r = await fetch(`${ul.dataset.eventsUrl}?${q}`, { headers: { 'HX-Request': 'true' } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
+  const evReload = async () => {
+    const ul = evList();
+    if (!ul) return;
+    const gen = ++evGen;
+    try {
+      const html = await evFetch({});
+      if (gen === evGen) { ul.innerHTML = html; ul.scrollTop = 0; }
+    } catch { /* offline: keep what's there */ }
+  };
+  const evRefresh = async () => {
+    const ul = evList();
+    if (!ul || ul.hidden || evBusy || document.hidden) return;
+    const top = ul.querySelector('li[data-seq]');
+    if (!top) { evReload(); return; } // nothing listed yet: the first page, with "Load older"
+    const gen = evGen;
+    evBusy = true;
+    try {
+      const html = (await evFetch({ after: top.dataset.seq })).trim();
+      if (gen !== evGen || !html || !top.isConnected) return;
+      // Keep what the reader is looking at in place if they scrolled down the list.
+      const below = ul.scrollTop > 0 ? ul.scrollHeight - ul.scrollTop : null;
+      ul.insertAdjacentHTML('afterbegin', html);
+      if (below !== null) ul.scrollTop = ul.scrollHeight - below;
+    } catch { /* offline: try again next time */ } finally { evBusy = false; }
+  };
+  setInterval(evRefresh, 5000);
+  // In the wide layout (.events-box sticky) the box ends at the bottom of the window or of
+  // its column, whichever comes first, also before the page is scrolled.
+  let fitQueued = false;
+  const fitEvents = () => {
+    fitQueued = false;
+    const box = document.querySelector('.events-box');
+    if (!box) return;
+    if (getComputedStyle(box).position !== 'sticky') { box.style.maxHeight = ''; return; }
+    const col = box.parentElement.getBoundingClientRect();
+    const top = Math.max(box.getBoundingClientRect().top, 0);
+    box.style.maxHeight = `${Math.max(Math.min(innerHeight, col.bottom) - top, 160)}px`;
+  };
+  const queueFit = () => { if (!fitQueued) { fitQueued = true; requestAnimationFrame(fitEvents); } };
+  addEventListener('scroll', queueFit, { passive: true });
+  addEventListener('resize', queueFit);
+  document.addEventListener('visibilitychange', evRefresh);
+  document.addEventListener('toggle-open', (e) => { if (e.target === evList()) evRefresh(); }, true);
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-events-older]');
+    if (!b) return;
+    const li = b.closest('li');
+    const gen = evGen;
+    b.disabled = true;
+    try {
+      const html = await evFetch({ before: b.dataset.eventsOlder });
+      if (gen === evGen && li.isConnected) li.outerHTML = html;
+    } catch { b.disabled = false; }
+  });
+  document.addEventListener('change', (e) => { if (e.target.id === 'events-runs') evReload(); });
+  const initEvents = () => {
+    const cols = document.querySelector('.node-cols');
+    if (cols && window.ResizeObserver) new ResizeObserver(queueFit).observe(cols);
+    queueFit();
+    const box = document.getElementById('events-runs');
+    if (box) box.checked = false; // some browsers restore form state on reload; the list has no runs
+  };
+
+  // ---------------------------------------------------------------- Loading indicator
+  // <a data-loading="Opening snapshot 9f3c2a71…"> and <form data-loading="…"> lead to pages the
+  // server builds by asking the agent first (restic lists snapshots or a folder), which can
+  // take a while on slow storage. On a plain click (or submit) a progress bar runs along the
+  // top; after 0.4 s the page dims and a card shows the text, the time elapsed and "Cancel"
+  // (stops loading). restic reports no progress, so the bar is indeterminate.
+  // Safari stops drawing the page once a navigation has started, so the indicator is drawn
+  // first and the navigation starts after that; and everything that moves is a CSS animation
+  // of transform/opacity (the 0.4 s delay too), which Safari keeps running on the GPU. Only
+  // the elapsed time needs script; it may stand still there. "Back" (bfcache) clears it.
+  let loading = null;
+  const stopLoading = () => {
+    if (!loading) return;
+    clearInterval(loading.tick);
+    loading.el.remove();
+    loading = null;
+  };
+  const startLoading = (text) => {
+    stopLoading();
+    const el = document.createElement('div');
+    el.className = 'loading';
+    el.innerHTML = '<div class="loading-dim"></div><div class="loading-bar"></div>'
+      + '<div class="loading-card" role="status" aria-live="polite">'
+      + '<span class="spinner" aria-hidden="true"></span><div class="msg"><strong></strong><span class="sub"></span></div>'
+      + '<button type="button" class="small ghost">Cancel</button></div>';
+    el.querySelector('strong').textContent = text;
+    const sub = el.querySelector('.sub');
+    sub.textContent = 'Asking the node…';
+    const started = Date.now();
+    el.querySelector('button').addEventListener('click', () => { window.stop(); stopLoading(); });
+    document.body.append(el);
+    loading = {
+      el,
+      tick: setInterval(() => {
+        const s = Math.round((Date.now() - started) / 1000);
+        if (s >= 5) sub.textContent = `${s} s – restic is reading the repository; on slow storage this can take a minute.`;
+      }, 1000),
+    };
+  };
+  // Two animation frames: the indicator has been drawn once before the navigation starts.
+  const afterPaint = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn));
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-loading]');
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (a.target && a.target !== '_self') return;
+    e.preventDefault();
+    startLoading(a.dataset.loading);
+    afterPaint(() => location.assign(a.href));
+  });
+  // Runs after the confirm dialog's own submit handler (registered earlier), which cancels
+  // the first submit while it asks. form.submit() sends the form without another submit event.
+  document.addEventListener('submit', (e) => {
+    const f = e.target;
+    if (!(f instanceof HTMLFormElement) || !f.dataset.loading || e.defaultPrevented) return;
+    e.preventDefault();
+    startLoading(f.dataset.loading);
+    afterPaint(() => HTMLFormElement.prototype.submit.call(f));
+  });
+  addEventListener('pageshow', (e) => { if (e.persisted) stopLoading(); });
+
   // ---------------------------------------------------------------- Wiring
   const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); syncRunsUrl(); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => { init(document); cleanUrl(); });
-  } else { init(document); cleanUrl(); }
+    document.addEventListener('DOMContentLoaded', () => { init(document); cleanUrl(); initEvents(); });
+  } else { init(document); cleanUrl(); initEvents(); }
 })();

@@ -195,6 +195,36 @@ ul.events li { display: flex; gap: var(--s3); padding: 6px 0; font-size: var(--f
 ul.events li:last-child { border-bottom: none; }
 ul.events li .muted { flex: none; width: 92px; }
 
+/* Node page: main content plus the "Events" column. From 1400 px it sits on the right (240 px,
+   so the plans table keeps its room; 320 px from 1600 px), stays in view while the page
+   scrolls, never reaches below the window and never makes the page longer; narrower, it goes under the content with
+   the list at most half the window high. Either way the list scrolls inside. Collapsed (its
+   list hidden), the column shrinks to a narrow rail with a vertical label. */
+.node-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--s5); }
+.events-col h2 .t { flex: 1; }
+.events-col h2 label.check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 450; color: var(--muted); cursor: pointer; }
+.events-col h2 label.check:hover { color: var(--fg); }
+.events-col:has(#node-events[hidden]) h2 label.check { display: none; }
+.events-col ul.events { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
+ul.events li.more { justify-content: center; padding: var(--s2) 0; }
+@media (min-width: 1400px) {
+  main:has(.node-cols) { max-width: 1720px; }
+  .node-cols { grid-template-columns: minmax(0, 1fr) 240px; }
+  /* contain: the column takes the row's height (the content's) instead of adding its own;
+     app.js keeps .events-box within what's visible of the window and of the column. */
+  .events-col { contain: size; }
+  .events-box { position: sticky; top: 0; max-height: min(100vh, 100%); display: flex; flex-direction: column; padding-bottom: var(--s5); }
+  .events-col ul.events { max-height: none; min-height: 0; padding: 0 var(--s3); }
+  .events-col ul.events li { flex-direction: column; gap: 0; padding: var(--s2) 0; }
+  .events-col ul.events li.more { align-items: center; }
+  .events-col ul.events li .muted { width: auto; font-size: var(--fs-xs); }
+  .node-cols:has(#node-events[hidden]) { grid-template-columns: minmax(0, 1fr) 28px; }
+  .events-col:has(#node-events[hidden]) h2 { flex-direction: column; gap: var(--s2); }
+  .events-col:has(#node-events[hidden]) h2 .t { writing-mode: vertical-rl; color: var(--muted); }
+  .events-col:has(#node-events[hidden]) h2 button.link.toggle.section { margin: 0; }
+}
+@media (min-width: 1600px) { .node-cols { grid-template-columns: minmax(0, 1fr) 320px; } }
+
 .empty { display: flex; flex-direction: column; align-items: center; gap: var(--s2); text-align: center;
   background: var(--card); border: 1px dashed var(--line); border-radius: var(--r); padding: var(--s7) var(--s6); color: var(--muted); }
 .empty > svg.i { width: 24px; height: 24px; color: var(--muted); margin-bottom: var(--s1); }
@@ -207,8 +237,10 @@ progress { -webkit-appearance: none; appearance: none; height: 6px; border: none
 progress::-webkit-progress-bar { background: var(--track); border-radius: var(--r-full); }
 progress::-webkit-progress-value { background: var(--run); border-radius: var(--r-full); }
 progress::-moz-progress-bar { background: var(--run); border-radius: var(--r-full); }
-.run { font-size: var(--fs-sm); margin: 0 0 var(--s2); }
-.run:last-child { margin-bottom: 0; }
+/* Running job box (div.run). Not ".run" alone: status dots are ".dot.run" too, and the margin
+   would push them out of line. */
+div.run { font-size: var(--fs-sm); margin: 0 0 var(--s2); }
+div.run:last-child { margin-bottom: 0; }
 .run .what { display: block; margin-bottom: var(--s1); }
 .run progress { width: 180px; }
 .run.big { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; background: var(--card); border: 1px solid var(--line);
@@ -235,9 +267,16 @@ button:disabled, button:disabled:hover { opacity: .4; cursor: default; }
 /* Text-only control (expand/collapse arrows) */
 button.link { background: none; color: var(--accent); padding: 0 var(--s1); border: none; font-weight: 500; }
 button.link:hover { background: none; text-decoration: underline; }
-button.link.toggle { padding: 0 6px; margin-left: var(--s1); font-size: 18px; line-height: 14px; vertical-align: -2px; color: var(--muted); }
-button.link.toggle:hover { color: var(--accent); text-decoration: none; }
-h2 button.link.toggle.section { margin: 0 -4px 0 -6px; }
+/* Expand/collapse: a chevron that points right when closed and down when open (aria-expanded). */
+button.link.toggle { display: inline-flex; align-items: center; justify-content: center; padding: 2px; margin-left: var(--s1);
+  vertical-align: middle; color: var(--muted); border-radius: var(--r-sm); }
+button.link.toggle:hover { color: var(--accent); background: var(--hover); text-decoration: none; }
+button.link.toggle svg.i { width: 16px; height: 16px; stroke-width: 2.2; transition: transform .15s ease; }
+button.link.toggle[aria-expanded="true"] svg.i { transform: rotate(90deg); }
+h2 button.link.toggle.section { margin: 0 -2px 0 -6px; }
+h2 button.link.toggle.section svg.i { width: 20px; height: 20px; }
+h2:has(> button.toggle.section):hover > button.toggle.section { color: var(--accent); }
+h2:has(> button.toggle.section) { cursor: pointer; user-select: none; }
 
 form.inline { display: inline; }
 .actions { display: flex; align-items: center; gap: var(--s3); margin: 0 0 var(--s5); flex-wrap: wrap; }
@@ -318,6 +357,34 @@ fieldset.tasks > p.muted { margin: var(--s1) 0 var(--s2); }
 .login form { display: flex; flex-direction: column; gap: var(--s4); }
 .login label { display: flex; flex-direction: column; gap: 6px; font-weight: 520; }
 .login button { justify-content: center; padding: var(--s2) var(--s4); }
+
+/* ------------------------------------------------------------ Loading indicator (app.js) */
+/* Only transform/opacity animations: Safari keeps those running after a navigation has
+   started, when it no longer draws anything else. It does not start a delayed animation
+   then, though, so the dim layer and the card start animating at once and hold off for
+   0.4 s inside the keyframes (0–73 % of .55 s); quick pages only flash the bar. */
+.loading { position: fixed; inset: 0; z-index: 90; cursor: progress; }
+.loading-dim { position: absolute; inset: 0; background: rgba(15, 23, 42, .25); opacity: 0; will-change: opacity; animation: loading-in .55s linear forwards; }
+.loading-bar { position: absolute; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; background: var(--run-bg); }
+.loading-bar::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; background: var(--accent);
+  border-radius: 0 2px 2px 0; transform: translateX(-100%); animation: loading-slide 1.2s ease-in-out infinite; }
+@keyframes loading-slide { to { transform: translateX(250%); } }
+@keyframes loading-in { 0%, 73% { opacity: 0; } to { opacity: 1; } }
+@keyframes loading-card-in { 0%, 73% { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.loading-card { position: absolute; top: 96px; left: 50%; opacity: 0; transform: translate(-50%, -8px); will-change: opacity, transform;
+  animation: loading-card-in .55s ease forwards;
+  display: flex; align-items: center; gap: var(--s4); width: min(520px, calc(100vw - 32px)); padding: var(--s4) var(--s5);
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: 0 12px 32px rgba(15, 23, 42, .18); cursor: default; }
+.loading-card .msg { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.loading-card .msg strong { font-weight: 600; overflow-wrap: anywhere; }
+.loading-card .sub { color: var(--muted); font-size: var(--fs-sm); }
+.spinner { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--accent);
+  animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar::before { animation-duration: 3s; }
+  .spinner { animation-duration: 2s; }
+}
 
 /* ------------------------------------------------------------ Confirm dialog */
 dialog.confirm { border: 1px solid var(--line); border-radius: var(--r-lg); padding: 0; width: min(440px, calc(100vw - 32px));

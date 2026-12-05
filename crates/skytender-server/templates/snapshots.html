@@ -17,9 +17,9 @@
   {% for s in snaps %}
     <tr>
       <td>{{ s.time }}</td><td><code>{{ s.short_id }}</code></td><td>{{ s.plan }}</td>
-      <td>{% for p in s.paths %}<a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path={{ p|urlencode }}"><code>{{ p }}</code></a><br>{% endfor %}</td>
+      <td>{% for p in s.paths %}<a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path={{ p|urlencode }}" data-loading="Opening {{ p }} in snapshot {{ s.short_id }}…"><code>{{ p }}</code></a><br>{% endfor %}</td>
       <td class="right">{{ s.files }}</td><td class="right">{{ s.size }}</td>
-      <td class="actions-cell"><a class="button small secondary" href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path=/"><svg class="i"><use href="#i-folder-open"/></svg>Browse</a></td>
+      <td class="actions-cell"><a class="button small secondary" href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots/{{ s.id }}?path=/" data-loading="Opening snapshot {{ s.short_id }}…"><svg class="i"><use href="#i-folder-open"/></svg>Browse</a></td>
     </tr>
   {% endfor %}
   </tbody>

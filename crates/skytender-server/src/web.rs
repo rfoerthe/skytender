@@ -32,6 +32,7 @@ pub fn router(st: State) -> Router {
         .route("/p/dashboard", get(dashboard_partial))
         .route("/nodes/{id}", get(node_page))
         .route("/p/nodes/{id}", get(node_partial))
+        .route("/p/nodes/{id}/events", get(node_events_partial))
         .route("/nodes/{id}/pair", post(node_pair))
         .route("/nodes/{id}/settings", post(node_settings))
         .route("/nodes/{id}/forget", post(node_forget))
@@ -371,6 +372,7 @@ struct MaintView {
 }
 
 struct EventView {
+    seq: i64,
     time: When,
     text: String,
 }
@@ -778,7 +780,7 @@ fn event_view(e: &Event) -> EventView {
         EventKind::Paired { fleet } => format!("Paired (fleet {fleet})"),
         EventKind::PasswordGenerated { target, path } => format!("Repo password for {target} generated ({path}) – back it up!"),
     };
-    EventView { time: When::at(Some(e.ts)), text }
+    EventView { seq: e.seq, time: When::at(Some(e.ts)), text }
 }
 
 fn alert_views(st: &State) -> Vec<AlertView> {
@@ -852,7 +854,39 @@ struct NodeBody {
     filter: RunsQuery,
     /// (key, label) of the plans and tasks to filter by.
     filter_plans: Vec<(String, String)>,
+    /// Shown next to the collapsible "Maintenance & Snapshots" heading, so a failing or
+    /// running task is visible while the section is closed: (badge class, text).
+    maint_badge: Option<(&'static str, String)>,
+}
+
+/// List items of the "Events" column on the node page: a page of events, newest first, with
+/// a "Load older" item at the end while there are more; for a refresh (`after`) only the new ones.
+#[derive(Template)]
+#[template(path = "node_events.html")]
+struct NodeEvents {
     events: Vec<EventView>,
+    /// Sequence number to load older events from ("Load older"), if there are any.
+    older: Option<i64>,
+    /// Show "No events …" when the list is empty (not for a refresh).
+    placeholder: bool,
+    /// Run starts and ends are included.
+    runs: bool,
+}
+
+/// Events shown per page in the "Events" column.
+const EVENTS_PER_PAGE: usize = 30;
+/// Most events a refresh adds at once (more only after a long time asleep; the rest stay in
+/// the database and come back with a reload).
+const EVENTS_REFRESH_MAX: usize = 200;
+
+/// Query of `/p/nodes/{id}/events`: `before` = next page down, `after` = refresh,
+/// `runs=1` = include run starts and ends.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct EventsQuery {
+    before: Option<i64>,
+    after: Option<i64>,
+    runs: String,
 }
 
 /// Runs per page in "Recent runs", unless the page asks for one of [`RUNS_PER_PAGE_CHOICES`].
@@ -872,7 +906,8 @@ struct RunsQuery {
     /// "", "24h", "7d" or "30d".
     period: String,
     q: String,
-    /// "1": also list successful backups that found no changes.
+    /// "0": hide scheduled backups that found no changes ("Show unchanged" unticked);
+    /// anything else lists them (the default).
     unchanged: String,
     per_page: Option<usize>,
 }
@@ -883,7 +918,7 @@ impl RunsQuery {
     }
 
     fn show_unchanged(&self) -> bool {
-        self.unchanged == "1"
+        self.unchanged != "0"
     }
 
     fn filter(&self, now: DateTime<Utc>) -> crate::db::RunFilter {
@@ -927,6 +962,8 @@ struct NodeTpl {
     remotes: String,
     version: String,
     body: String,
+    /// Rendered `node_events.html` (the list items of the "Events" column).
+    events: String,
 }
 
 #[derive(Template)]
@@ -1178,6 +1215,7 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
     let runs_page = q.runs_page.unwrap_or(1).clamp(1, runs_pages);
     let problems = RunFilter { statuses: PROBLEM_STATUSES.to_vec(), since: Some(now - chrono::Duration::days(7)), ..RunFilter::default() };
     let plans = plan_views(st, n);
+    let maint = maint_views(n);
     Ok(NodeBody {
         node: node_view(st, n),
         jobs: st.db.jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?.iter().map(|j| job_view(&n.id, j)).collect(),
@@ -1189,11 +1227,36 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
         filter_plans: filter_plans(&st.db.job_plans(&n.id)?, &plans),
         filter: q.clone(),
         plans,
-        maint: maint_views(n),
+        maint_badge: maint_badge(&maint),
+        maint,
         targets: node_targets(st, n),
-        events: st.db.recent_events(&n.id, 25)?.iter().map(event_view).collect(),
     }
     .render()?)
+}
+
+fn node_events(st: &State, n: &NodeRow, q: &EventsQuery) -> WebResult<String> {
+    let runs = q.runs == "1";
+    let filter = crate::db::EventFilter { before: q.before, after: q.after, runs };
+    let refresh = q.after.is_some();
+    let limit = if refresh { EVENTS_REFRESH_MAX } else { EVENTS_PER_PAGE + 1 };
+    let mut events: Vec<EventView> = st.db.events_page(&n.id, &filter, limit)?.iter().map(event_view).collect();
+    let older = (!refresh && events.len() > EVENTS_PER_PAGE).then(|| {
+        events.truncate(EVENTS_PER_PAGE);
+        events.last().map(|e| e.seq)
+    });
+    Ok(NodeEvents { events, older: older.flatten(), placeholder: !refresh && q.before.is_none(), runs }.render()?)
+}
+
+/// Badge for the collapsed maintenance section: the worst state among its tasks, if any is
+/// failing, warning or running ("2 failed", "1 warning", "running").
+fn maint_badge(maint: &[MaintView]) -> Option<(&'static str, String)> {
+    let count = |class: &str| maint.iter().filter(|m| m.status_class == class).count();
+    match (count("err"), count("warn"), count("run")) {
+        (n, _, _) if n > 0 => Some(("err", format!("{n} failed"))),
+        (_, n, _) if n > 0 => Some(("warn", format!("{n} {}", if n == 1 { "warning" } else { "warnings" }))),
+        (_, _, n) if n > 0 => Some(("run", "running".into())),
+        _ => None,
+    }
 }
 
 /// "Page 2 of 4 · 36 of 912 runs · 876 unchanged hidden"
@@ -1261,12 +1324,18 @@ async fn node_page(
         remotes: n.status.as_ref().map(|s| s.remotes.join(", ")).unwrap_or_default(),
         version: n.version.clone(),
         body: node_body(&st, &n, &runs)?,
+        events: node_events(&st, &n, &EventsQuery::default())?,
     })
 }
 
 async fn node_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<RunsQuery>) -> WebResult {
     let n = load_node(&st, &id)?;
     Ok(Html(node_body(&st, &n, &q)?).into_response())
+}
+
+async fn node_events_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<EventsQuery>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    Ok(Html(node_events(&st, &n, &q)?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -2410,18 +2479,20 @@ mod runs_tests {
     fn runs_query_to_filter() {
         let now = Utc::now();
         let f = query("").filter(now);
-        assert_eq!(f, crate::db::RunFilter { hide_unchanged: true, ..Default::default() }, "default hides unchanged runs only");
-        let f = query("status=problems&plan=home&trigger=catch_up&period=7d&q=+%23912+&unchanged=1&per_page=50").filter(now);
+        assert_eq!(f, crate::db::RunFilter::default(), "default: all runs, unchanged ones too");
+        let hide = crate::db::RunFilter { hide_unchanged: true, ..Default::default() };
+        assert_eq!(query("unchanged=0").filter(now), hide, "Show unchanged unticked");
+        assert_eq!(query("unchanged=1").filter(now), crate::db::RunFilter::default(), "old links still show them");
+        let f = query("status=problems&plan=home&trigger=catch_up&period=7d&q=+%23912+&unchanged=0&per_page=50").filter(now);
         assert_eq!(f.statuses, PROBLEM_STATUSES.to_vec());
         assert_eq!(f.plan.as_deref(), Some("home"));
         assert_eq!(f.trigger, Some("catch_up"));
         assert_eq!(f.since, Some(now - chrono::Duration::days(7)));
-        assert!(!f.hide_unchanged);
+        assert!(!f.hide_unchanged, "a search includes unchanged runs");
         assert_eq!(f.text.as_deref(), Some("#912"));
-        assert!(!query("q=9f3c").filter(now).hide_unchanged, "a search includes unchanged runs");
         // Unknown values fall back to "any"; odd page sizes to the default.
         let q = query("status=bogus&trigger=bogus&period=1y&per_page=7&msg=Saved");
-        assert_eq!(q.filter(now), crate::db::RunFilter { hide_unchanged: true, ..Default::default() });
+        assert_eq!(q.filter(now), crate::db::RunFilter::default());
         assert_eq!(q.per_page(), RUNS_PER_PAGE);
         assert_eq!(query("per_page=100").per_page(), 100);
     }
