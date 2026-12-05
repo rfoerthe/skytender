@@ -3,10 +3,10 @@
 //! restic/rclone.
 
 use anyhow::{Context, Result};
-use skytender_pki::sealed;
-use skytender_proto::api::NodeSecrets;
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
+use skytender_pki::sealed;
+use skytender_proto::api::NodeSecrets;
 
 use crate::State;
 use crate::db::NodeState;
@@ -100,7 +100,12 @@ pub fn render(kit: &Kit) -> String {
         s.push_str(&format!("## {} ({})\n", x.node_name, x.node_id));
         s.push_str(&format!("   collected: {}\n", n.collected_at.with_timezone(&Local).format("%Y-%m-%d %H:%M")));
         for r in &x.repos {
-            s.push_str(&format!("   Target {}\n     Repository: {}\n     Password:   {}\n", r.target, r.repository, r.password.as_deref().unwrap_or("(no repo created yet)")));
+            s.push_str(&format!(
+                "   Target {}\n     Repository: {}\n     Password:   {}\n",
+                r.target,
+                r.repository,
+                r.password.as_deref().unwrap_or("(no repo created yet)")
+            ));
         }
         match (&x.rclone_config_path, &x.rclone_config) {
             (Some(p), Some(c)) => {
@@ -132,7 +137,11 @@ mod tests {
                 secrets: NodeSecrets {
                     node_id: "n1".into(),
                     node_name: "server1".into(),
-                    repos: vec![RepoSecret { target: "pcloud".into(), repository: "rclone:pcloud:restic/n1".into(), password: Some("secret123".into()) }],
+                    repos: vec![RepoSecret {
+                        target: "pcloud".into(),
+                        repository: "rclone:pcloud:restic/n1".into(),
+                        password: Some("secret123".into()),
+                    }],
                     rclone_config_path: Some("/root/.config/rclone/rclone.conf".into()),
                     rclone_config: Some("[pcloud]\ntype = pcloud".into()),
                 },
@@ -142,7 +151,16 @@ mod tests {
             rclone_config: Some("[kdrive]\ntype = kdrive\ntoken = {\"refresh_token\":\"rt\"}".into()),
         };
         let t = render(&kit);
-        for needle in ["server1 (n1)", "rclone:pcloud:restic/n1", "secret123", "| [pcloud]", "secrets are still missing for these Nodes: laptop", "restic -r", "Central rclone.conf", "| [kdrive]"] {
+        for needle in [
+            "server1 (n1)",
+            "rclone:pcloud:restic/n1",
+            "secret123",
+            "| [pcloud]",
+            "secrets are still missing for these Nodes: laptop",
+            "restic -r",
+            "Central rclone.conf",
+            "| [kdrive]",
+        ] {
             assert!(t.contains(needle), "{needle}");
         }
         let sealed = sealed::seal("passphrase long enough", &serde_json::to_vec(&kit).unwrap()).unwrap();

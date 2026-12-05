@@ -255,11 +255,12 @@ impl Schedule {
 /// below a minute or when set).
 pub fn human_duration(d: Duration) -> String {
     let secs = d.as_secs();
-    let parts: Vec<String> = [(secs / 86_400, "day"), (secs / 3600 % 24, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")]
-        .into_iter()
-        .filter(|&(n, _)| n > 0)
-        .map(|(n, unit)| if n == 1 { format!("1 {unit}") } else { format!("{n} {unit}s") })
-        .collect();
+    let parts: Vec<String> =
+        [(secs / 86_400, "day"), (secs / 3600 % 24, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")]
+            .into_iter()
+            .filter(|&(n, _)| n > 0)
+            .map(|(n, unit)| if n == 1 { format!("1 {unit}") } else { format!("{n} {unit}s") })
+            .collect();
     if parts.is_empty() { "0 seconds".into() } else { parts.join(" ") }
 }
 
@@ -338,7 +339,8 @@ mod tests {
 
     #[test]
     fn schedule_and_condition_texts_read_naturally() {
-        let every = |secs: u64| Schedule { cron: None, every: Some(Duration::from_secs(secs)), window: None }.describe();
+        let every =
+            |secs: u64| Schedule { cron: None, every: Some(Duration::from_secs(secs)), window: None }.describe();
         assert_eq!(every(4 * 86_400), "every 4 days");
         assert_eq!(every(3600), "every hour");
         assert_eq!(every(86_400), "every day");

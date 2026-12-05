@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use skytender_pki::discovery::{Announcement, Announcer, UNPAIRED};
 use skytender_proto::api::{ConfigConflict, ManagedConfig, NodeStatus, RestoreRequest};
 use skytender_proto::config::Target;
 use skytender_proto::event::EventKind;
 use skytender_proto::status::{AgentStatus, JobKind, JobRecord, JobStatus, PlanStatus, PowerInfo, RunningJob, Trigger};
-use chrono::{DateTime, Utc};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 
@@ -150,7 +150,8 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
             cfg.state_dir.clone(),
         );
         let src = tls.clone();
-        let source: skytender_pki::net::TlsSource = Arc::new(move || src.read().unwrap_or_else(|e| e.into_inner()).clone());
+        let source: skytender_pki::net::TlsSource =
+            Arc::new(move || src.read().unwrap_or_else(|e| e.into_inner()).clone());
         tokio::spawn(skytender_pki::net::serve(l, source, crate::api::router(api)));
         tracing::info!(%addr, "Agent API ready");
         if cfg.cfg.agent.mdns {
@@ -341,12 +342,23 @@ impl Daemon {
 
     /// Has this target had a successful backup run yet?
     fn has_backup(&self, target: &str) -> bool {
-        self.cfg.cfg.plans.iter().filter(|p| p.target == target).any(|p| {
-            self.store.plan_state(&p.name).map(|s| s.last_success.is_some()).unwrap_or(false)
-        })
+        self.cfg
+            .cfg
+            .plans
+            .iter()
+            .filter(|p| p.target == target)
+            .any(|p| self.store.plan_state(&p.name).map(|s| s.last_success.is_some()).unwrap_or(false))
     }
 
-    fn base_spec(&self, kind: JobKind, key: &str, target: &Target, trigger: Trigger, initial: bool, now: DateTime<Utc>) -> JobSpec {
+    fn base_spec(
+        &self,
+        kind: JobKind,
+        key: &str,
+        target: &Target,
+        trigger: Trigger,
+        initial: bool,
+        now: DateTime<Utc>,
+    ) -> JobSpec {
         let cfg = &self.cfg;
         JobSpec {
             job_id: 0,
@@ -664,11 +676,9 @@ impl Daemon {
                 if self.cfg.cfg.target(&request.target).is_none() {
                     return Response::err(format!("unknown target '{}'", request.target));
                 }
-                let dest = request
-                    .destination
-                    .clone()
-                    .filter(|d| !d.trim().is_empty())
-                    .unwrap_or_else(|| job::default_restore_dest(&self.cfg.restore_dir, &request.snapshot).display().to_string());
+                let dest = request.destination.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| {
+                    job::default_restore_dest(&self.cfg.restore_dir, &request.snapshot).display().to_string()
+                });
                 let mut request = *request;
                 request.destination = Some(dest.clone());
                 self.restores.push(request);
@@ -728,19 +738,28 @@ impl Daemon {
             Err(e) => {
                 let msg = format!("{e:#}");
                 let _ = self.store.push_event(EventKind::ConfigRejected { error: msg.clone() });
-                return Response { ok: false, message: Some(msg), kind: Some(ErrorKind::Invalid), ..Default::default() };
+                return Response {
+                    ok: false,
+                    message: Some(msg),
+                    kind: Some(ErrorKind::Invalid),
+                    ..Default::default()
+                };
             }
         };
         let rclone_changed = match new.sync_rclone() {
             Ok(c) => c,
             Err(e) => return Response::err(format!("writing rclone.conf: {e:#}")),
         };
-        if let Err(e) = config::write_managed(&state_dir, &m).and_then(|_| config::write_seen_epoch(&state_dir, m.epoch)) {
+        if let Err(e) =
+            config::write_managed(&state_dir, &m).and_then(|_| config::write_seen_epoch(&state_dir, m.epoch))
+        {
             return Response::err(format!("saving configuration: {e:#}"));
         }
         if rclone_changed {
             match &new.rclone_config {
-                Some(p) if new.managed_rclone.is_some() => tracing::info!("Accepted rclone.conf from the server: {}", p.display()),
+                Some(p) if new.managed_rclone.is_some() => {
+                    tracing::info!("Accepted rclone.conf from the server: {}", p.display())
+                }
                 _ => tracing::info!("Central rclone.conf removed – the local rclone config applies again"),
             }
         }
@@ -754,7 +773,8 @@ impl Daemon {
 
     async fn node_status(&mut self) -> NodeStatus {
         if self.remotes.1.is_none_or(|t| t.elapsed() > REMOTES_CACHE) {
-            self.remotes = (restic::list_remotes(&self.cfg.rclone, self.cfg.rclone_config.as_deref()).await, Some(Instant::now()));
+            self.remotes =
+                (restic::list_remotes(&self.cfg.rclone, self.cfg.rclone_config.as_deref()).await, Some(Instant::now()));
             self.secrets_fp = crate::secrets::fingerprint(&crate::secrets::collect(&self.cfg).await);
         }
         NodeStatus {

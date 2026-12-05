@@ -168,7 +168,8 @@ pub fn extract_token(pasted: &str) -> Result<String> {
         bail!("no token found; expected JSON like {{\"access_token\":…,\"refresh_token\":…}}")
     };
     let json = pasted[a..=b].trim();
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| anyhow::anyhow!("token is not valid JSON: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| anyhow::anyhow!("token is not valid JSON: {e}"))?;
     if v.get("access_token").and_then(|x| x.as_str()).is_none_or(str::is_empty) {
         bail!("token has no access_token");
     }
@@ -188,7 +189,8 @@ pub fn expiry(token: &str) -> Option<DateTime<Utc>> {
 /// Does the server refresh this token? Only with a refresh token and a real expiry.
 pub fn refreshable(token: &str) -> bool {
     let v: Option<serde_json::Value> = serde_json::from_str(token).ok();
-    let refresh = v.as_ref().and_then(|v| v.get("refresh_token")).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
+    let refresh =
+        v.as_ref().and_then(|v| v.get("refresh_token")).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty());
     refresh && expiry(token).is_some()
 }
 
@@ -380,14 +382,17 @@ async fn refresh_one(st: &State, text: &str, remote: &str, token: &str) -> Resul
     let mut v: serde_json::Map<String, serde_json::Value> = serde_json::from_str(token).context("token unreadable")?;
     v.insert("expiry".into(), "2000-01-01T00:00:00Z".into());
     let expired = serde_json::to_string(&v)?;
-    let section = section_text(text, remote).with_context(|| format!("remote [{remote}] is missing from the rclone.conf"))?;
+    let section =
+        section_text(text, remote).with_context(|| format!("remote [{remote}] is missing from the rclone.conf"))?;
     let section = with_tokens(&section, &BTreeMap::from([(remote, Some(expired.as_str()))]));
     write_private(&conf, &section)?;
     let result = run_refresh(&rclone, &conf, &dir, remote).await;
     let after = std::fs::read_to_string(&conf).unwrap_or_default();
     let _ = std::fs::remove_file(&conf);
     let access = |t: &str| {
-        serde_json::from_str::<serde_json::Value>(t).ok().and_then(|x| x.get("access_token")?.as_str().map(str::to_string))
+        serde_json::from_str::<serde_json::Value>(t)
+            .ok()
+            .and_then(|x| x.get("access_token")?.as_str().map(str::to_string))
     };
     // A new token counts even if the subsequent listing failed; the old refresh token
     // may already be invalidated by then.
@@ -411,7 +416,10 @@ async fn run_refresh(rclone: &Path, conf: &Path, dir: &Path, remote: &str) -> Re
         .env_remove("RCLONE_CONFIG")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(RCLONE_TIMEOUT, c.output()).await.context("rclone not responding")?.context("starting rclone")?;
+    let out = tokio::time::timeout(RCLONE_TIMEOUT, c.output())
+        .await
+        .context("rclone not responding")?
+        .context("starting rclone")?;
     if out.status.success() {
         return Ok(());
     }
@@ -472,7 +480,8 @@ const AGENT_SINCE: (u64, u64, u64) = (0, 2, 0);
 /// Can an agent of this version adopt the central rclone.conf? Older agents silently
 /// drop the field and report no checksum.
 pub fn agent_supports(version: &str) -> bool {
-    let mut parts = version.trim().trim_start_matches('v').split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0));
+    let mut parts =
+        version.trim().trim_start_matches('v').split(['.', '-', '+']).map(|p| p.parse::<u64>().unwrap_or(0));
     let v = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     v >= AGENT_SINCE
 }
@@ -600,11 +609,10 @@ mod tests {
     #[test]
     fn parses_remotes() {
         let r = remotes(SAMPLE);
-        assert_eq!(r.iter().map(|r| (r.name.as_str(), r.kind.as_str())).collect::<Vec<_>>(), [
-            ("pcloud", "pcloud"),
-            ("kdrive", "webdav"),
-            ("crypt", "crypt")
-        ]);
+        assert_eq!(
+            r.iter().map(|r| (r.name.as_str(), r.kind.as_str())).collect::<Vec<_>>(),
+            [("pcloud", "pcloud"), ("kdrive", "webdav"), ("crypt", "crypt")]
+        );
         assert!(validate(SAMPLE).is_ok());
     }
 
@@ -620,7 +628,11 @@ mod tests {
     #[test]
     fn rejects_bad_files() {
         assert!(validate("").is_err());
-        assert!(validate("# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nabc").unwrap_err().contains("password-encrypted"));
+        assert!(
+            validate("# Encrypted rclone configuration File\n\nRCLONE_ENCRYPT_V0:\nabc")
+                .unwrap_err()
+                .contains("password-encrypted")
+        );
         assert!(validate("type = pcloud\n").unwrap_err().contains("before the first"));
         assert!(validate("[a]\nurl = x\n").unwrap_err().contains("has no type"));
         assert!(validate("[a]\ntype = x\n[a]\ntype = y\n").unwrap_err().contains("duplicated"));
@@ -636,7 +648,9 @@ mod tests {
     const PC: &str = "{\"access_token\":\"p\",\"token_type\":\"bearer\",\"expiry\":\"0001-01-01T00:00:00Z\"}";
 
     fn conf() -> String {
-        format!("[pcloud]\ntype = pcloud\ntoken = {PC}\n\n[kdrive]\ntype = kdrive\ntoken = {KD}\ndrive_id = 42\n\n[internxt]\ntype = internxt\npass = x\n")
+        format!(
+            "[pcloud]\ntype = pcloud\ntoken = {PC}\n\n[kdrive]\ntype = kdrive\ntoken = {KD}\ndrive_id = 42\n\n[internxt]\ntype = internxt\npass = x\n"
+        )
     }
 
     #[test]
@@ -693,7 +707,10 @@ mod tests {
     #[test]
     fn extracts_token_from_authorize_output() {
         let out = format!("Paste the following into your remote machine --->\n{KD}\n<---End paste\n");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&extract_token(&out).unwrap()).unwrap()["refresh_token"], "r1");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&extract_token(&out).unwrap()).unwrap()["refresh_token"],
+            "r1"
+        );
         assert!(extract_token(PC).unwrap_err().to_string().contains("refresh_token"));
         assert!(extract_token("nothing").is_err());
         assert!(extract_token("{broken}").is_err());
@@ -701,7 +718,8 @@ mod tests {
 
     #[test]
     fn shortens_rclone_errors() {
-        let l = "2026/11/30 18:25:44 CRITICAL: Failed to create file system for \"kdrive:\": failed to find root folder";
+        let l =
+            "2026/11/30 18:25:44 CRITICAL: Failed to create file system for \"kdrive:\": failed to find root folder";
         assert_eq!(short_rclone_error(l), "Failed to create file system for \"kdrive:\": failed to find root folder");
         let l = "2026/11/30 19:45:14 NOTICE: Failed to lsf with 2 errors: last error was: Get \"https://x\": couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with \"rclone config reconnect pc:\"";
         assert_eq!(short_rclone_error(l), "couldn't fetch token: invalid_grant: maybe token expired?");

@@ -151,7 +151,10 @@ mod tests {
 
     #[test]
     fn pmset_ac_desktop() {
-        assert_eq!(parse_pmset("Now drawing from 'AC Power'\n"), Some(PowerInfo { on_ac: true, battery_percent: None }));
+        assert_eq!(
+            parse_pmset("Now drawing from 'AC Power'\n"),
+            Some(PowerInfo { on_ac: true, battery_percent: None })
+        );
         assert_eq!(parse_pmset("garbage"), None);
     }
 

@@ -4,10 +4,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use skytender_proto::event::{Event, EventKind};
-use skytender_proto::status::{JobKind, JobRecord, JobStatus, Trigger};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use skytender_proto::event::{Event, EventKind};
+use skytender_proto::status::{JobKind, JobRecord, JobStatus, Trigger};
 
 use crate::schedule::PlanState;
 
@@ -258,9 +258,7 @@ impl Store {
 
     pub fn recent_jobs(&self, limit: usize, plan: Option<&str>) -> Result<Vec<JobRecord>> {
         let c = self.conn();
-        let mut stmt = c.prepare(&format!(
-            "{JOB_SELECT} WHERE (?1 IS NULL OR plan = ?1) ORDER BY id DESC LIMIT ?2"
-        ))?;
+        let mut stmt = c.prepare(&format!("{JOB_SELECT} WHERE (?1 IS NULL OR plan = ?1) ORDER BY id DESC LIMIT ?2"))?;
         let rows = stmt.query_map(params![plan, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -297,10 +295,7 @@ impl Store {
         let cutoff = ts(Utc::now() - chrono::TimeDelta::days(keep_days));
         let c = self.conn();
         let a = c.execute("DELETE FROM events WHERE ts < ?1", [cutoff])?;
-        let b = c.execute(
-            "DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?1",
-            [keep_max],
-        )?;
+        let b = c.execute("DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?1", [keep_max])?;
         Ok(a + b)
     }
 }

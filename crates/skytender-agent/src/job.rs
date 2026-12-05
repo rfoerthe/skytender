@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
+use chrono::{DateTime, Local, Utc};
 use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
 use skytender_proto::config::{Plan, Retention, Source, Target};
 use skytender_proto::event::EventKind;
 use skytender_proto::status::{JobKind, JobRecord, JobStatus, Progress, Trigger};
-use chrono::{DateTime, Local, Utc};
 use tokio::sync::watch;
 
 use crate::platform;
@@ -93,7 +93,12 @@ pub type SharedProgress = Arc<Mutex<Option<Progress>>>;
 /// another job's restic may be creating its cache at this very moment.
 const CACHE_HEAL_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress, cancel: watch::Receiver<bool>) -> JobRecord {
+pub async fn run_job(
+    spec: JobSpec,
+    store: Arc<Store>,
+    progress: SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> JobRecord {
     // If the remote is missing, restic fails with a hard-to-read rclone message, so report it clearly up front.
     // `:backend` (e.g. `:local`) needs no entry in rclone.conf.
     let rc = spec.tools.rclone_config.as_deref();
@@ -254,7 +259,11 @@ fn outcome(run: &restic::JsonRun) -> (JobStatus, Option<String>) {
         Some(exit::OK) => (JobStatus::Success, None),
         Some(code) => (
             JobStatus::Failed,
-            Some(format!("restic exit {code} ({}): {}", exit::describe(code), run.error_text()).trim_end_matches(": ").to_string()),
+            Some(
+                format!("restic exit {code} ({}): {}", exit::describe(code), run.error_text())
+                    .trim_end_matches(": ")
+                    .to_string(),
+            ),
         ),
     }
 }
@@ -326,7 +335,10 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
             false,
             |v| {
                 if let Some(groups) = v.as_array() {
-                    n += groups.iter().map(|g| g.get("remove").and_then(|r| r.as_array()).map_or(0, |r| r.len())).sum::<usize>();
+                    n += groups
+                        .iter()
+                        .map(|g| g.get("remove").and_then(|r| r.as_array()).map_or(0, |r| r.len()))
+                        .sum::<usize>();
                 }
             },
             cancel.clone(),
@@ -393,13 +405,10 @@ async fn run_check(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
         return Ok(rec);
     }
     let errors = run.summary.as_ref().map(|s| u(s, &["num_errors"])).unwrap_or(0);
-    let broken = run
-        .summary
-        .as_ref()
-        .and_then(|s| s.get("broken_packs"))
-        .and_then(|b| b.as_array())
-        .map_or(0, |b| b.len());
-    let repair = run.summary.as_ref().and_then(|s| s.get("suggest_repair_index")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let broken =
+        run.summary.as_ref().and_then(|s| s.get("broken_packs")).and_then(|b| b.as_array()).map_or(0, |b| b.len());
+    let repair =
+        run.summary.as_ref().and_then(|s| s.get("suggest_repair_index")).and_then(|v| v.as_bool()).unwrap_or(false);
     let (mut status, mut err) = outcome(&run);
     if status == JobStatus::Success && errors > 0 {
         status = JobStatus::Failed;
@@ -426,7 +435,11 @@ pub fn default_restore_dest(restore_dir: &std::path::Path, snapshot: &str) -> Pa
 }
 
 /// Restore on the node.
-async fn run_restore(spec: &JobSpec, progress: SharedProgress, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+async fn run_restore(
+    spec: &JobSpec,
+    progress: SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<JobRecord> {
     let req = spec.restore.as_ref().context("restore without a request")?;
     let repo = spec.repo();
     if !OVERWRITE_MODES.contains(&req.overwrite.as_str()) {
@@ -498,7 +511,8 @@ async fn run_restore(spec: &JobSpec, progress: SharedProgress, cancel: watch::Re
     let mut rec = spec.record(status, err);
     rec.exit_code = run.exit_code;
     rec.snapshot_id = Some(req.snapshot.clone());
-    let (files, bytes) = run.summary.as_ref().map(|s| (u(s, &["total_files"]), u(s, &["bytes_restored"]))).unwrap_or((0, 0));
+    let (files, bytes) =
+        run.summary.as_ref().map(|s| (u(s, &["total_files"]), u(s, &["bytes_restored"]))).unwrap_or((0, 0));
     rec.files_new = Some(files);
     rec.bytes_processed = Some(bytes);
     rec.detail = Some(format!("{files} file(s), {} → {}", crate::fmt_bytes(bytes), dest.display()));
@@ -612,22 +626,28 @@ mod tests {
             kind: JobKind::Backup,
             key: "p".into(),
             plan: Some(
-                toml::from_str(r#"name = "p"
+                toml::from_str(
+                    r#"name = "p"
 source = "s"
 target = "t"
-schedule = { every = "1h" }"#)
+schedule = { every = "1h" }"#,
+                )
                 .unwrap(),
             ),
             source: Some(
-                toml::from_str(r#"name = "s"
-paths = ["/x"]"#)
+                toml::from_str(
+                    r#"name = "s"
+paths = ["/x"]"#,
+                )
                 .unwrap(),
             ),
             retention: vec![],
             restore: None,
             restore_dir: "/tmp".into(),
-            target: toml::from_str(r#"name = "t"
-remote = "r""#)
+            target: toml::from_str(
+                r#"name = "t"
+remote = "r""#,
+            )
             .unwrap(),
             trigger: Trigger::Schedule,
             initial,
@@ -649,7 +669,12 @@ remote = "r""#)
     #[test]
     fn warning_dedups_samples_and_hints_fda() {
         let e = "/Users/x/Music/Music: open /Users/x/Music/Music: operation not permitted".to_string();
-        let warn = BackupOutcome { exit_code: Some(3), file_errors: 2, error_samples: vec![e.clone(), e.clone()], ..Default::default() };
+        let warn = BackupOutcome {
+            exit_code: Some(3),
+            file_errors: 2,
+            error_samples: vec![e.clone(), e.clone()],
+            ..Default::default()
+        };
         let msg = to_record(&spec(false), &warn).error.unwrap();
         assert_eq!(msg.matches("operation not permitted").count(), 1);
         assert_eq!(msg.contains("Full Disk Access"), cfg!(target_os = "macos"));
@@ -659,13 +684,23 @@ remote = "r""#)
     fn exit_code_mapping() {
         let ok = BackupOutcome {
             exit_code: Some(0),
-            summary: Some(Summary { snapshot_id: Some("abc".into()), files_new: 2, total_duration: 3.0, ..Default::default() }),
+            summary: Some(Summary {
+                snapshot_id: Some("abc".into()),
+                files_new: 2,
+                total_duration: 3.0,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let r = to_record(&spec(false), &ok);
         assert_eq!((r.status, r.snapshot_id.as_deref(), r.duration_secs), (JobStatus::Success, Some("abc"), Some(3.0)));
 
-        let warn = BackupOutcome { exit_code: Some(3), file_errors: 2, error_samples: vec!["/a: denied".into()], ..Default::default() };
+        let warn = BackupOutcome {
+            exit_code: Some(3),
+            file_errors: 2,
+            error_samples: vec!["/a: denied".into()],
+            ..Default::default()
+        };
         let r = to_record(&spec(false), &warn);
         assert_eq!(r.status, JobStatus::Warning);
         assert!(r.error.unwrap().starts_with("2 file(s)"));
@@ -675,7 +710,11 @@ remote = "r""#)
         assert_eq!(r.status, JobStatus::Interrupted);
         assert!(r.error.unwrap().contains("resume"));
 
-        let pw = BackupOutcome { exit_code: Some(12), stderr_tail: vec!["Fatal: wrong password or no key found".into()], ..Default::default() };
+        let pw = BackupOutcome {
+            exit_code: Some(12),
+            stderr_tail: vec!["Fatal: wrong password or no key found".into()],
+            ..Default::default()
+        };
         let r = to_record(&spec(false), &pw);
         assert_eq!(r.status, JobStatus::Failed);
         assert!(r.error.unwrap().contains("wrong repo password"));
@@ -700,7 +739,9 @@ remote = "r""#)
         src.excludes = vec!["**/node_modules".into()];
         write_excludes(&s, &src, &p).unwrap();
         let text = std::fs::read_to_string(p).unwrap();
-        for needle in ["/var/lib/skytender", "/etc/skytender/secrets", "**/node_modules", platform::default_excludes()[0]] {
+        for needle in
+            ["/var/lib/skytender", "/etc/skytender/secrets", "**/node_modules", platform::default_excludes()[0]]
+        {
             assert!(text.contains(needle), "{needle}");
         }
     }
@@ -712,7 +753,8 @@ remote = "r""#)
             stderr_tail: vec![line.into()],
             ..Default::default()
         };
-        let stale = "Fatal: failed loading snapshot: failed to load snapshot 54799d84: <snapshot/54799d842a> does not exist";
+        let stale =
+            "Fatal: failed loading snapshot: failed to load snapshot 54799d84: <snapshot/54799d842a> does not exist";
         assert!(stale_snapshot_listing(&run(exit::FATAL, stale)));
         assert!(!stale_snapshot_listing(&run(exit::LOCKED, stale)));
         assert!(!stale_snapshot_listing(&run(exit::FATAL, "Fatal: pack 7a4d: does not exist")));

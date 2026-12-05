@@ -74,7 +74,14 @@ impl Identity {
             write_private(&cert_path, &c)?;
             cert_pem = Some(c);
         }
-        let mut id = Identity { dir, node_id: node_id.to_string(), key, cert_pem: cert_pem.unwrap_or_default(), ca_pem, code: None };
+        let mut id = Identity {
+            dir,
+            node_id: node_id.to_string(),
+            key,
+            cert_pem: cert_pem.unwrap_or_default(),
+            ca_pem,
+            code: None,
+        };
         if !id.paired() {
             id.code = Some(match std::fs::read_to_string(id.dir.join("pairing.code")) {
                 Ok(c) if pairing::normalize_code(c.trim()).is_some() => c.trim().to_string(),

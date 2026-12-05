@@ -12,11 +12,11 @@ use axum::extract::State as AxState;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
-use skytender_pki::identity::{Role, node_dns};
-use skytender_pki::net::{Conn, Peer};
 use chrono::{TimeDelta, Utc};
 use http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use skytender_pki::identity::{Role, node_dns};
+use skytender_pki::net::{Conn, Peer};
 
 use crate::State;
 use crate::role::Mode;
@@ -31,10 +31,7 @@ pub struct ReplicaInfo {
 }
 
 pub fn router(st: State) -> Router {
-    Router::new()
-        .route("/v1/replica/info", get(info))
-        .route("/v1/replica/snapshot", get(snapshot))
-        .with_state(st)
+    Router::new().route("/v1/replica/info", get(info)).route("/v1/replica/snapshot", get(snapshot)).with_state(st)
 }
 
 async fn info(AxState(st): AxState<State>) -> Json<ReplicaInfo> {

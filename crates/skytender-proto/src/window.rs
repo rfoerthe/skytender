@@ -30,9 +30,7 @@ impl FromStr for TimeWindow {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (a, b) = s
-            .split_once('-')
-            .ok_or_else(|| format!("time window '{s}': expected 'HH:MM-HH:MM'"))?;
+        let (a, b) = s.split_once('-').ok_or_else(|| format!("time window '{s}': expected 'HH:MM-HH:MM'"))?;
         let parse = |x: &str| {
             NaiveTime::parse_from_str(x.trim(), "%H:%M")
                 .map_err(|e| format!("time window '{s}': '{x}' is not a valid time ({e})"))

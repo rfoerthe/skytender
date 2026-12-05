@@ -13,8 +13,26 @@ use crate::SERVICE;
 
 /// Interfaces Skytender never uses (containers, VMs, VPNs, Apple internals).
 const VIRTUAL_IF_PREFIXES: &[&str] = &[
-    "lo", "docker", "veth", "br-", "virbr", "vnet", "tap", "tun", "utun", "wg", "zt", "tailscale", "bridge", "awdl",
-    "llw", "anpi", "ap1", "cni", "flannel", "podman",
+    "lo",
+    "docker",
+    "veth",
+    "br-",
+    "virbr",
+    "vnet",
+    "tap",
+    "tun",
+    "utun",
+    "wg",
+    "zt",
+    "tailscale",
+    "bridge",
+    "awdl",
+    "llw",
+    "anpi",
+    "ap1",
+    "cni",
+    "flannel",
+    "podman",
 ];
 
 pub fn is_virtual_interface(name: &str) -> bool {
@@ -81,8 +99,13 @@ impl Announcer {
 fn register(d: &ServiceDaemon, a: &Announcement) -> Result<String> {
     let host = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| a.id.clone());
     let host = host.trim_end_matches(".local").split('.').next().unwrap_or("node").to_string();
-    let props =
-        [("id", a.id.as_str()), ("name", a.name.as_str()), ("v", a.version.as_str()), ("os", a.os.as_str()), ("fleet", a.fleet.as_str())];
+    let props = [
+        ("id", a.id.as_str()),
+        ("name", a.name.as_str()),
+        ("v", a.version.as_str()),
+        ("os", a.os.as_str()),
+        ("fleet", a.fleet.as_str()),
+    ];
     let info = ServiceInfo::new(SERVICE, &a.id, &format!("{host}.local."), "", a.port, &props[..])
         .context("describing mDNS service")?
         .enable_addr_auto();

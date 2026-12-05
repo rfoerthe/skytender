@@ -69,11 +69,8 @@ mod tests {
 
     #[test]
     fn json_shape() {
-        let e = Event {
-            seq: 7,
-            ts: DateTime::from_timestamp(0, 0).unwrap(),
-            kind: EventKind::Woke { slept_secs: 3600 },
-        };
+        let e =
+            Event { seq: 7, ts: DateTime::from_timestamp(0, 0).unwrap(), kind: EventKind::Woke { slept_secs: 3600 } };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["kind"], "woke");
         assert_eq!(v["seq"], 7);

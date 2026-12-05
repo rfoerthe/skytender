@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Local, Utc};
+use clap::{Parser, Subcommand};
 use skytender_agent::config::{self, Loaded};
 use skytender_agent::control::{self, Request};
 use skytender_agent::{daemon, fmt_bytes};
 use skytender_proto::status::{AgentStatus, JobRecord};
-use chrono::{DateTime, Local, Utc};
-use clap::{Parser, Subcommand};
 
 mod migrate;
 
@@ -282,7 +282,9 @@ async fn server(cmd: ServerCmd) -> Result<()> {
         ServerCmd::Promote { data } => {
             let st = skytender_server::open_state(&dir(data))?;
             let epoch = skytender_server::replica::promote(&st).await?;
-            println!("This server is now active (epoch {epoch}). Start the server; the agents follow on the next poll.");
+            println!(
+                "This server is now active (epoch {epoch}). Start the server; the agents follow on the next poll."
+            );
             Ok(())
         }
         ServerCmd::ExportBundle { data, out, no_db } => {
@@ -298,7 +300,12 @@ async fn server(cmd: ServerCmd) -> Result<()> {
             let pw = passphrase(false)?;
             let opts = skytender_server::bundle::ImportOptions { standby, ca_only };
             let r = skytender_server::bundle::import(&std::fs::read(&file)?, &pw, &data, &opts)?;
-            println!("Bundle from {} ({}) imported into {}", r.from_server, r.created.with_timezone(&Local).format("%Y-%m-%d %H:%M"), data.display());
+            println!(
+                "Bundle from {} ({}) imported into {}",
+                r.from_server,
+                r.created.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
+                data.display()
+            );
             println!("  Fleet CA   {}", r.fleet);
             println!("  Server ID  {} (new)", r.server_id);
             println!("  Role       {}", r.mode.label());
@@ -307,7 +314,9 @@ async fn server(cmd: ServerCmd) -> Result<()> {
                 println!("  Admin password: {pw}");
             }
             if r.mode == skytender_server::role::Mode::Active {
-                println!("Once started, this server takes over the agents; an old server that's still running gets rejected.");
+                println!(
+                    "Once started, this server takes over the agents; an old server that's still running gets rejected."
+                );
             }
             Ok(())
         }
@@ -359,11 +368,8 @@ async fn agent(cmd: AgentCmd, path: PathBuf) -> Result<()> {
         }
         AgentCmd::RunNow { plans, all, wait } => {
             let state = config::state_dir_lenient(&path)?;
-            let plans: Vec<String> = if all {
-                Loaded::load(&path)?.enabled_plans().map(|p| p.name.clone()).collect()
-            } else {
-                plans
-            };
+            let plans: Vec<String> =
+                if all { Loaded::load(&path)?.enabled_plans().map(|p| p.name.clone()).collect() } else { plans };
             if plans.is_empty() {
                 bail!("specify a plan or --all");
             }
@@ -424,7 +430,8 @@ async fn agent(cmd: AgentCmd, path: PathBuf) -> Result<()> {
         }
         AgentCmd::Restore { target, snapshot, paths, to, overwrite } => {
             let state = config::state_dir_lenient(&path)?;
-            let req = skytender_proto::api::RestoreRequest { target, snapshot, include: paths, destination: to, overwrite };
+            let req =
+                skytender_proto::api::RestoreRequest { target, snapshot, include: paths, destination: to, overwrite };
             let r = control::request(&config::socket_in(&state), &Request::Restore { request: Box::new(req) }).await?;
             println!("{}", r.message.unwrap_or_default());
             if !r.ok {
@@ -474,7 +481,10 @@ async fn check(path: &std::path::Path) -> Result<()> {
     println!("  rclone      {} → {}", cfg.rclone.display(), cv.as_deref().unwrap_or("NOT EXECUTABLE"));
     println!(
         "  rclone.conf {}",
-        cfg.rclone_config.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(the user's rclone default)".into())
+        cfg.rclone_config
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(the user's rclone default)".into())
     );
     println!("\nTargets:");
     for t in &cfg.cfg.targets {
@@ -587,10 +597,7 @@ fn fmt_secs(s: u64) -> String {
 }
 
 fn print_status(st: &AgentStatus) {
-    println!(
-        "Node {} ({}) · Agent {} · rev {} · epoch {}",
-        st.node_name, st.node_id, st.version, st.rev, st.epoch
-    );
+    println!("Node {} ({}) · Agent {} · rev {} · epoch {}", st.node_name, st.node_id, st.version, st.rev, st.epoch);
     println!(
         "{} · {}",
         st.restic_version.as_deref().unwrap_or("restic ?"),
@@ -604,7 +611,11 @@ fn print_status(st: &AgentStatus) {
         ),
         None => "unknown".into(),
     };
-    println!("Power: {power} · running since {} · awake since {}", fmt_time(Some(st.started_at)), fmt_time(Some(st.awake_since)));
+    println!(
+        "Power: {power} · running since {} · awake since {}",
+        fmt_time(Some(st.started_at)),
+        fmt_time(Some(st.awake_since))
+    );
     if !st.running.is_empty() {
         println!("\nRunning:");
         for r in &st.running {
@@ -625,7 +636,10 @@ fn print_status(st: &AgentStatus) {
             println!("  #{} {} → {} ({}){init}  {prog}", r.job_id, r.plan, r.target, r.trigger);
         }
     }
-    println!("\n{:<20} {:<10} {:<28} {:<16} {:<12} {:<16} NOTE", "PLAN", "TARGET", "SCHEDULE", "LAST SUCCESS", "STATUS", "NEXT");
+    println!(
+        "\n{:<20} {:<10} {:<28} {:<16} {:<12} {:<16} NOTE",
+        "PLAN", "TARGET", "SCHEDULE", "LAST SUCCESS", "STATUS", "NEXT"
+    );
     for p in &st.plans {
         let status = p.last_status.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
         let mut note = Vec::new();

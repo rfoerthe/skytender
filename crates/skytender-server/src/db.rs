@@ -7,16 +7,16 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use skytender_pki::discovery::{Found, UNPAIRED};
-use skytender_proto::api::NodeStatus;
-use skytender_proto::config::{Plan, Source, Target};
-use skytender_proto::event::{Event, EventKind};
-use skytender_proto::status::JobRecord;
 use chrono::{DateTime, Utc};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use skytender_pki::discovery::{Found, UNPAIRED};
+use skytender_proto::api::NodeStatus;
+use skytender_proto::config::{Plan, Source, Target};
+use skytender_proto::event::{Event, EventKind};
+use skytender_proto::status::JobRecord;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -216,7 +216,10 @@ impl RunFilter {
         }
         if let Some(p) = &self.plan {
             if let Some(target) = p.strip_prefix(RESTORE_FILTER_PREFIX) {
-                w.push("json_extract(body, '$.kind') = 'restore' AND COALESCE(json_extract(body, '$.target'), '') = ?".into());
+                w.push(
+                    "json_extract(body, '$.kind') = 'restore' AND COALESCE(json_extract(body, '$.target'), '') = ?"
+                        .into(),
+                );
                 a.push(Value::Text(target.into()));
             } else {
                 w.push("plan = ?".into());
@@ -260,7 +263,8 @@ fn parse_ts(s: Option<String>) -> Option<DateTime<Utc>> {
 }
 
 fn from_json<T: DeserializeOwned>(s: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(s).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
+    serde_json::from_str(s)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))
 }
 
 fn node_from_row(r: &Row<'_>) -> rusqlite::Result<NodeRow> {
@@ -428,7 +432,17 @@ impl Db {
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, os = excluded.os, version = excluded.version,
                  state = excluded.state, fleet = excluded.fleet, addrs = excluded.addrs, port = excluded.port,
                  last_seen = excluded.last_seen",
-            params![a.id, a.name, a.os, a.version, state.as_str(), a.fleet, serde_json::to_string(&addrs)?, a.port, now],
+            params![
+                a.id,
+                a.name,
+                a.os,
+                a.version,
+                state.as_str(),
+                a.fleet,
+                serde_json::to_string(&addrs)?,
+                a.port,
+                now
+            ],
         )?;
         if state == NodeState::Paired && existing.as_ref().is_none_or(|n| n.paired_at.is_none()) {
             c.execute("UPDATE nodes SET paired_at = ?2 WHERE id = ?1", params![a.id, now])?;
@@ -480,7 +494,8 @@ impl Db {
 
     /// Bumps the revision of all paired Nodes (e.g. new SMTP settings).
     pub fn bump_all_paired(&self) -> Result<()> {
-        self.c().execute("UPDATE nodes SET config_rev = config_rev + 1 WHERE state = 'paired' AND config_rev > 0", [])?;
+        self.c()
+            .execute("UPDATE nodes SET config_rev = config_rev + 1 WHERE state = 'paired' AND config_rev > 0", [])?;
         Ok(())
     }
 
@@ -577,7 +592,8 @@ impl Db {
     }
 
     pub fn delete_item(&self, node: &str, kind: &str, name: &str) -> Result<()> {
-        self.c().execute("DELETE FROM items WHERE node_id = ?1 AND kind = ?2 AND name = ?3", params![node, kind, name])?;
+        self.c()
+            .execute("DELETE FROM items WHERE node_id = ?1 AND kind = ?2 AND name = ?3", params![node, kind, name])?;
         Ok(())
     }
 
@@ -602,7 +618,14 @@ impl Db {
                 tx.execute(
                     "INSERT INTO jobs(node_id, id, plan, status, started_at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT(node_id, id) DO UPDATE SET status = excluded.status, body = excluded.body",
-                    params![node, job.id, job.plan, job.status.as_str(), ts(job.started_at), serde_json::to_string(job)?],
+                    params![
+                        node,
+                        job.id,
+                        job.plan,
+                        job.status.as_str(),
+                        ts(job.started_at),
+                        serde_json::to_string(job)?
+                    ],
                 )?;
             }
         }
@@ -612,7 +635,8 @@ impl Db {
 
     pub fn recent_jobs(&self, node: &str, limit: usize) -> Result<Vec<JobRecord>> {
         let c = self.c();
-        let mut st = c.prepare("SELECT body FROM jobs WHERE node_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2")?;
+        let mut st =
+            c.prepare("SELECT body FROM jobs WHERE node_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2")?;
         let rows = st.query_map(params![node, limit as i64], |r| from_json(&r.get::<_, String>(0)?))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -631,7 +655,9 @@ impl Db {
         args.push(Value::Integer(limit as i64));
         args.push(Value::Integer(offset as i64));
         let c = self.c();
-        let mut st = c.prepare(&format!("SELECT body FROM jobs WHERE {cond} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?"))?;
+        let mut st = c.prepare(&format!(
+            "SELECT body FROM jobs WHERE {cond} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?"
+        ))?;
         let rows = st.query_map(params_from_iter(args), |r| from_json(&r.get::<_, String>(0)?))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -639,7 +665,9 @@ impl Db {
     /// Number of a Node's runs that match `f`.
     pub fn job_count(&self, node: &str, f: &RunFilter) -> Result<usize> {
         let (cond, args) = f.sql(node);
-        let n: i64 = self.c().query_row(&format!("SELECT COUNT(*) FROM jobs WHERE {cond}"), params_from_iter(args), |r| r.get(0))?;
+        let n: i64 =
+            self.c()
+                .query_row(&format!("SELECT COUNT(*) FROM jobs WHERE {cond}"), params_from_iter(args), |r| r.get(0))?;
         Ok(n as usize)
     }
 
@@ -709,10 +737,19 @@ impl Db {
     }
 
     /// Opens an alert unless one is already open for `key`. `Some` = new.
-    pub fn raise_alert(&self, key: &str, kind: &str, node: Option<&str>, plan: Option<&str>, msg: &str) -> Result<Option<Alert>> {
+    pub fn raise_alert(
+        &self,
+        key: &str,
+        kind: &str,
+        node: Option<&str>,
+        plan: Option<&str>,
+        msg: &str,
+    ) -> Result<Option<Alert>> {
         let c = self.c();
         let open: bool =
-            c.query_row("SELECT EXISTS(SELECT 1 FROM alerts WHERE key = ?1 AND cleared_at IS NULL)", [key], |r| r.get(0))?;
+            c.query_row("SELECT EXISTS(SELECT 1 FROM alerts WHERE key = ?1 AND cleared_at IS NULL)", [key], |r| {
+                r.get(0)
+            })?;
         if open {
             c.execute("UPDATE alerts SET message = ?2 WHERE key = ?1 AND cleared_at IS NULL", params![key, msg])?;
             return Ok(None);
@@ -820,7 +857,8 @@ mod tests {
         db.put_item("n", "source", &s.name, &s).unwrap();
         assert!(db.has_items("n").unwrap());
         assert_eq!(db.sources("n").unwrap(), vec![s]);
-        let p: Plan = serde_json::from_str(r#"{"name":"p","source":"etc","target":"pcloud","schedule":{"every":"1h"}}"#).unwrap();
+        let p: Plan =
+            serde_json::from_str(r#"{"name":"p","source":"etc","target":"pcloud","schedule":{"every":"1h"}}"#).unwrap();
         db.put_item("n", "plan", &p.name, &p).unwrap();
         db.bump_rev("n").unwrap();
         db.bump_revs_for_target("pcloud").unwrap();
@@ -869,7 +907,10 @@ mod tests {
         assert_eq!(ids(&db, &f), [3, 4]);
         assert_eq!(ids(&db, &RunFilter { plan: Some("docs".into()), ..all.clone() }), [4, 6]);
         assert_eq!(ids(&db, &RunFilter { trigger: Some("retry"), ..all.clone() }), Vec::<i64>::new());
-        assert_eq!(ids(&db, &RunFilter { since: Some(Utc::now() - chrono::Duration::days(7)), ..all.clone() }), [2, 3, 4, 5, 6]);
+        assert_eq!(
+            ids(&db, &RunFilter { since: Some(Utc::now() - chrono::Duration::days(7)), ..all.clone() }),
+            [2, 3, 4, 5, 6]
+        );
         let text = |q: &str| ids(&db, &RunFilter { text: Some(q.into()), ..all.clone() });
         assert_eq!(text("#4"), [4], "run number");
         assert_eq!(text("9F3C"), [1], "start of a snapshot ID");
@@ -878,7 +919,8 @@ mod tests {
         assert_eq!(text("%"), Vec::<i64>::new(), "LIKE wildcards are literal");
         assert_eq!(text("service_"), [3]);
         assert_eq!(text("prune"), [5], "plan/task key");
-        let plans: Vec<String> = db.job_plans("n").unwrap().into_iter().map(|p| format!("{}/{}/{}", p.0, p.1, p.2)).collect();
+        let plans: Vec<String> =
+            db.job_plans("n").unwrap().into_iter().map(|p| format!("{}/{}/{}", p.0, p.1, p.2)).collect();
         assert_eq!(plans, ["docs/backup/pcloud", "home/backup/pcloud", "prune:pcloud/prune/pcloud"]);
     }
 
@@ -886,7 +928,8 @@ mod tests {
     fn manual_runs_are_never_hidden_as_unchanged() {
         let db = Db::open_in_memory().unwrap();
         let unchanged = r#","files_new":0,"files_changed":0"#;
-        db.insert_events("n", &[run(1, "home", "success", 0, unchanged), run(2, "home", "success", 0, unchanged)]).unwrap();
+        db.insert_events("n", &[run(1, "home", "success", 0, unchanged), run(2, "home", "success", 0, unchanged)])
+            .unwrap();
         db.c().execute("UPDATE jobs SET body = json_set(body, '$.trigger', 'manual') WHERE id = 2", []).unwrap();
         let hide = RunFilter { hide_unchanged: true, ..RunFilter::default() };
         assert_eq!(ids(&db, &hide), [2], "the scheduled run is hidden, the manual one isn't");
@@ -913,7 +956,11 @@ mod tests {
         assert_eq!(by("kdrive"), [3]);
         db.c().execute("UPDATE jobs SET body = json_set(body, '$.target', 'kdrive') WHERE id = 2", []).unwrap();
         let plans: Vec<String> = db.job_plans("n").unwrap().into_iter().map(|p| format!("{}/{}", p.0, p.2)).collect();
-        assert_eq!(plans, ["home/pcloud", "restore:1/kdrive", "restore:1/pcloud", "restore:2/kdrive"], "every target of a shared key");
+        assert_eq!(
+            plans,
+            ["home/pcloud", "restore:1/kdrive", "restore:1/pcloud", "restore:2/kdrive"],
+            "every target of a shared key"
+        );
     }
 
     #[test]
@@ -940,8 +987,11 @@ mod tests {
     fn event_pages() {
         let db = Db::open_in_memory().unwrap();
         let woke = |seq: i64| Event { seq, ts: Utc::now(), kind: EventKind::Woke { slept_secs: 60 } };
-        db.insert_events("n", &[woke(1), run(2, "home", "success", 0, ""), woke(3), woke(4), run(5, "home", "failed", 0, "")])
-            .unwrap();
+        db.insert_events(
+            "n",
+            &[woke(1), run(2, "home", "success", 0, ""), woke(3), woke(4), run(5, "home", "failed", 0, "")],
+        )
+        .unwrap();
         let seqs = |f: EventFilter, limit: usize| -> Vec<i64> {
             db.events_page("n", &f, limit).unwrap().iter().map(|e| e.seq).collect()
         };

@@ -5,9 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use skytender_proto::api::{ConfigConflict, ManagedConfig, NodeStatus};
 use skytender_proto::status::AgentStatus;
-use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
@@ -16,22 +16,34 @@ use tokio::sync::{mpsc, oneshot};
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
-    RunNow { plans: Vec<String> },
+    RunNow {
+        plans: Vec<String>,
+    },
     Reload,
     /// Status for the server (including effective configuration and remotes).
     NodeStatus,
     /// Apply a configuration from the server (with rev/epoch fencing).
-    ApplyConfig { config: Box<ManagedConfig> },
+    ApplyConfig {
+        config: Box<ManagedConfig>,
+    },
     /// Pairing completed (for mDNS and events).
-    Paired { fleet: String },
+    Paired {
+        fleet: String,
+    },
     /// Queue a restore.
-    Restore { request: Box<skytender_proto::api::RestoreRequest> },
+    Restore {
+        request: Box<skytender_proto::api::RestoreRequest>,
+    },
     /// Access details for a repo (for the snapshot list and browser).
-    RepoAccess { target: String },
+    RepoAccess {
+        target: String,
+    },
     /// Repo passwords and rclone config (emergency kit).
     Secrets,
     /// Accept centrally refreshed OAuth tokens from the server.
-    RcloneTokens { tokens: std::collections::BTreeMap<String, String> },
+    RcloneTokens {
+        tokens: std::collections::BTreeMap<String, String>,
+    },
 }
 
 /// Tools and repo of a target (local only: control socket and API process).

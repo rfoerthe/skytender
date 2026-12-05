@@ -379,7 +379,12 @@ impl Loaded {
             Some(p) => Some(resolve(p)),
             None => Some(dir.join("rclone.conf")).filter(|p| p.exists()),
         };
-        let restore_dir = cfg.agent.restore_dir.as_deref().map(resolve).unwrap_or_else(|| PathBuf::from("/var/tmp/skytender-restore"));
+        let restore_dir = cfg
+            .agent
+            .restore_dir
+            .as_deref()
+            .map(resolve)
+            .unwrap_or_else(|| PathBuf::from("/var/tmp/skytender-restore"));
         Ok(Loaded {
             base: cfg.clone(),
             cfg,
@@ -557,11 +562,7 @@ pub fn validate(cfg: &AgentConfig) -> Result<HashMap<String, CompiledSchedule>> 
             Err(e) => errors.push(format!("plan '{}': {e}", p.name)),
         }
     }
-    if errors.is_empty() {
-        Ok(schedules)
-    } else {
-        bail!("Invalid configuration:\n  - {}", errors.join("\n  - "))
-    }
+    if errors.is_empty() { Ok(schedules) } else { bail!("Invalid configuration:\n  - {}", errors.join("\n  - ")) }
 }
 
 /// Finds a program: explicit path, then PATH, then the usual directories
@@ -745,13 +746,20 @@ schedule = { cron = "0 2 * * *" }
         let schedules = validate(&cfg).unwrap();
         let tasks = build_tasks(&cfg, &schedules);
         let keys: Vec<&str> = tasks.iter().map(|t| t.key.as_str()).collect();
-        assert_eq!(keys, vec!["p1", "p2", "p3", "prune:a", "check:a", "verify:a", "prune:b", "verify:b"], "unspecified fields keep their default");
+        assert_eq!(
+            keys,
+            vec!["p1", "p2", "p3", "prune:a", "check:a", "verify:a", "prune:b", "verify:b"],
+            "unspecified fields keep their default"
+        );
         let prune_a = tasks.iter().find(|t| t.key == "prune:a").unwrap();
         assert!(prune_a.conditions.ac_only);
         assert_eq!(prune_a.conditions.min_battery, Some(40));
         assert_eq!(prune_a.conditions.wake_delay, Some(std::time::Duration::from_secs(600)));
         // a broken maintenance cron and a colon in the plan name are rejected
-        let bad = toml::to_string(&cfg).unwrap().replace("0 3 * * *", "99 * * * *").replace("name = \"p3\"", "name = \"p:3\"");
+        let bad = toml::to_string(&cfg)
+            .unwrap()
+            .replace("0 3 * * *", "99 * * * *")
+            .replace("name = \"p3\"", "name = \"p:3\"");
         let err = validate(&toml::from_str(&bad).unwrap()).unwrap_err().to_string();
         assert!(err.contains("maintenance prune") && err.contains("p:3"), "{err}");
     }
@@ -809,7 +817,9 @@ schedule = { cron = "0 2 * * *" }
 
         // a new server version replaces the file; a missing file is recreated
         let v2 = "[pcloud]\ntype = pcloud\ntoken = server\n";
-        let l2 = Loaded::assemble(base.clone(), Some(&ManagedConfig { rclone_config: Some(v2.into()), ..m.clone() }), &path).unwrap();
+        let l2 =
+            Loaded::assemble(base.clone(), Some(&ManagedConfig { rclone_config: Some(v2.into()), ..m.clone() }), &path)
+                .unwrap();
         assert!(l2.sync_rclone().unwrap());
         assert_eq!(std::fs::read_to_string(st.join("rclone.conf")).unwrap(), v2);
         std::fs::remove_file(st.join("rclone.conf")).unwrap();
@@ -849,18 +859,28 @@ schedule = { cron = "0 2 * * *" }
 
         let t1 = BTreeMap::from([("kdrive".to_string(), "{\"access_token\":\"a1\"}".to_string())]);
         store_rclone_tokens(st, Some(server), &t1).unwrap();
-        assert_eq!(std::fs::read_to_string(st.join("rclone.conf")).unwrap(), "[kdrive]\ntype = kdrive\ntoken = {\"access_token\":\"a1\"}\n");
+        assert_eq!(
+            std::fs::read_to_string(st.join("rclone.conf")).unwrap(),
+            "[kdrive]\ntype = kdrive\ntoken = {\"access_token\":\"a1\"}\n"
+        );
         assert_eq!(read_rclone_tokens(st), t1);
         assert_eq!(rclone_tokens_digest(&t1)["kdrive"], rclone_sha256("{\"access_token\":\"a1\"}"));
 
         // New server version: tokens are inserted again
         let server2 = "[kdrive]\ntype = kdrive\ndrive_id = 7\n";
         assert!(sync_managed_rclone(st, Some(server2)).unwrap());
-        assert!(std::fs::read_to_string(st.join("rclone.conf")).unwrap().ends_with("drive_id = 7\ntoken = {\"access_token\":\"a1\"}\n"));
+        assert!(
+            std::fs::read_to_string(st.join("rclone.conf"))
+                .unwrap()
+                .ends_with("drive_id = 7\ntoken = {\"access_token\":\"a1\"}\n")
+        );
 
         let conf = st.join("rclone.conf");
         assert_eq!(expired_central_token(Some(&conf), "kdrive"), None, "no expiry: no verdict");
-        let old = BTreeMap::from([("kdrive".to_string(), "{\"access_token\":\"a\",\"expiry\":\"2020-01-01T00:00:00Z\"}".to_string())]);
+        let old = BTreeMap::from([(
+            "kdrive".to_string(),
+            "{\"access_token\":\"a\",\"expiry\":\"2020-01-01T00:00:00Z\"}".to_string(),
+        )]);
         store_rclone_tokens(st, Some(server2), &old).unwrap();
         assert!(expired_central_token(Some(&conf), "kdrive").unwrap().contains("server"));
         assert_eq!(expired_central_token(Some(&conf), "pcloud"), None);

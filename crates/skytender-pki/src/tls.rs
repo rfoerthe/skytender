@@ -8,7 +8,9 @@ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signat
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{ClientConfig, DigitallySignedStruct, DistinguishedName, Error, RootCertStore, ServerConfig, SignatureScheme};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, DistinguishedName, Error, RootCertStore, ServerConfig, SignatureScheme,
+};
 use rustls_pki_types::pem::PemObject;
 
 use crate::identity::{Role, identity_of};
@@ -54,9 +56,8 @@ pub fn agent_unpaired(cert_pem: &str, key_pem: &str) -> Result<ServerConfig> {
 /// Agent after pairing: client certificate optional (for `/v1/info`), but if present
 /// it must come from the fleet CA and have role `server` or `standby`.
 pub fn agent_paired(ca_pem: &str, cert_pem: &str, key_pem: &str) -> Result<ServerConfig> {
-    let inner = WebPkiClientVerifier::builder_with_provider(roots(ca_pem)?, provider())
-        .allow_unauthenticated()
-        .build()?;
+    let inner =
+        WebPkiClientVerifier::builder_with_provider(roots(ca_pem)?, provider()).allow_unauthenticated().build()?;
     let verifier = RoleVerifier { inner, allowed: vec![Role::Server, Role::Standby], mandatory: false };
     let c = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
@@ -114,7 +115,8 @@ pub fn verify_chain(ca_pem: &str, cert_pem: &str) -> Result<()> {
     let v = WebPkiClientVerifier::builder_with_provider(roots(ca_pem)?, provider()).build()?;
     let c = chain(cert_pem)?;
     let ee = c.first().ok_or_else(|| anyhow!("empty certificate chain"))?;
-    v.verify_client_cert(ee, &c[1..], UnixTime::now()).map_err(|e| anyhow!("certificate not issued by this CA: {e}"))?;
+    v.verify_client_cert(ee, &c[1..], UnixTime::now())
+        .map_err(|e| anyhow!("certificate not issued by this CA: {e}"))?;
     Ok(())
 }
 
