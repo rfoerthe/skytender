@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format is based on
 - **Quicker ways in:** a click on a plan name (in "Plans" or in the runs) shows only that plan's runs, and a click on a snapshot ID opens the snapshot browser. The pager has buttons for the newest and oldest page, and 10, 25, 50 or 100 runs per page.
 - **Run history clean-up:** a new "Run history" setting (default 180 days, 0 = forever) deletes older successful runs and events hourly. Failed, warning and interrupted runs and each plan's newest run are kept. Only the active server cleans up.
 
+### Fixed
+- **Failed runs show the real cause instead of a retry notice:** when restic gave up, the error in the run list and in alerts could be one of its "… returned error, retrying after …" notices, because restic's final error was dropped. Backups, checks and clean-ups now show that final error, and retry notices only appear when there is nothing else.
+- **Unreadable lock files on the storage are explained:** if the storage lists a lock file it can no longer read (seen with Internxt, whose listing can keep entries whose data is gone), restic can't lock the repo and every backup and check fails with "unable to create lock in backend: <lock/…> does not exist". The error now says what happened and that `restic unlock` can't remove such a lock.
+
 ## [0.7.0] - 2026-12-04
 
 ### Summary
