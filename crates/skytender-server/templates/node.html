@@ -32,6 +32,8 @@
   {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
 </div>
 
+<div class="node-cols">
+<div class="node-main">
 <div id="node-body" hx-get="/p/nodes/{{ node.id }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-include="#runs-page, #runs-filter">
 {{ body|safe }}
 </div>
@@ -75,5 +77,24 @@
     <button class="danger"><svg class="i"><use href="#i-trash"/></svg>Forget node</button>
   </form>
 </section>
+</div>{#- .node-main #}
+
+{#- Events: a column of its own, open by default; the list scrolls inside it, and the column
+    never makes the page longer or reaches below the window (app.css, app.js). app.js refreshes
+    it every 5 s while it's open (only what's new goes on top, so "Load older" pages stay),
+    loads older pages, and switches run starts and ends on and off ("Runs", off on every load). #}
+<aside class="events-col" aria-label="Events"><div class="events-box">
+  <h2><button type="button" class="link toggle section" data-toggle="events" data-toggle-default="open" data-toggle-persist aria-expanded="true" title="Show/hide events"><svg class="i"><use href="#i-chevron"/></svg></button><span class="t">Events</span>
+    <label class="check" title="Also list backup and maintenance runs (“Recent runs” has them too)"><input type="checkbox" id="events-runs" autocomplete="off"> Runs</label></h2>
+  <ul class="events" id="node-events" data-toggled="events" data-events-url="/p/nodes/{{ node.id }}/events">
+  {{ events|safe }}
+  </ul>
+</div></aside>
+</div>{#- .node-cols #}
+{#- Saved open/closed state of the sections before the first paint (app.js keeps it up to date). #}
+<script>(function(){var s;try{s=JSON.parse(localStorage.getItem("skytender-sections"))||{}}catch(e){return}
+document.querySelectorAll(".node-cols button.toggle[data-toggle-persist]").forEach(function(b){var k=b.dataset.toggle;if(!(k in s))return;
+b.setAttribute("aria-expanded",String(!!s[k]));
+document.querySelectorAll('[data-toggled="'+k+'"]').forEach(function(el){el.hidden=!s[k]})})})()</script>
 {% endif %}
 {% endblock %}
