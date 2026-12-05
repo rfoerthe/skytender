@@ -4,18 +4,18 @@
 <div class="ph"><div><h1>Targets</h1><p class="muted">rclone remotes the nodes back up to</p></div>
   <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add target</a></div>
 {% include "flash.html" %}
-<p class="muted">A target is an rclone remote. Each node gets its own restic repo there at <code>&lt;base path&gt;/&lt;node ID&gt;</code>. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
+<p class="muted">A target is a path on an rclone remote. Each node gets its own restic repository there; the table shows its URL. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
 {% if targets.is_empty() %}
 <div class="empty"><svg class="i"><use href="#i-cloud"/></svg><strong>No targets yet</strong>
   <p>A target is the cloud storage the nodes back up to. Upload your rclone.conf below first, then add a target for one of its remotes.</p>
   <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add a target</a></div>
 {% else %}
 <table>
-  <thead><tr><th>Name</th><th>rclone remote</th><th>Base path</th><th class="right">Connections</th><th>Maintenance</th><th class="right">Plans</th><th></th></tr></thead>
+  <thead><tr><th>Name</th><th>restic repository</th><th class="right">Connections</th><th>Maintenance</th><th class="right">Plans</th><th></th></tr></thead>
   <tbody>
   {% for (t, n, hint, maint) in targets %}
     <tr>
-      <td><strong>{{ t.name }}</strong></td><td><code>{{ t.remote }}:</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td><td><code>{{ t.base_path }}</code></td>
+      <td><strong>{{ t.name }}</strong></td><td><code>{{ t.repository("<node ID>") }}</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td>
       <td class="right">{{ t.connections }}</td>
       <td class="muted">
         {%- for (label, text, tip) in maint -%}
@@ -39,7 +39,7 @@
   <p class="muted">The server refreshes OAuth tokens that have a refresh token (e.g. kDrive) itself, shortly before they expire, and only hands the nodes the currently valid access token. That way all nodes share one token without locking each other out. The server needs rclone and internet access for this; without a connection to the server, a node keeps working at most until its last token expires (kDrive: 2 hours).</p>
   <table class="compact">
     <thead><tr><th>Remote</th><th>Type</th><th>used by target</th></tr></thead>
-    <tbody>{% for (name, kind, used) in r.remotes %}<tr><td><code>{{ name }}:</code></td><td>{{ kind }}</td><td>{% if used.is_empty() %}<span class="muted">–</span>{% else %}{{ used }}{% endif %}</td></tr>{% endfor %}</tbody>
+    <tbody>{% for (name, kind, used) in r.remotes %}<tr><td><code>{{ name }}</code></td><td>{{ kind }}</td><td>{% if used.is_empty() %}<span class="muted">–</span>{% else %}{{ used }}{% endif %}</td></tr>{% endfor %}</tbody>
   </table>
   {% if !r.tokens.is_empty() %}
   <h3>Tokens refreshed by the server</h3>
