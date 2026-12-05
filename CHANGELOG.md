@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Filter and search "Recent runs":** the node page has a filter bar above the runs: All / Problems / OK, plan or maintenance task, trigger, period (24 hours, 7 days, 30 days) and a search for the run number (`#912`), the start of a snapshot ID, or text in the error or result. The filter stays put while the page refreshes and is part of the address, so a reload or a bookmark shows the same runs.
+- **Unchanged runs are hidden:** successful backups that found no new or changed files no longer fill the list; the line under the table says how many are hidden, and "Show unchanged" lists them again. A search always includes them.
+- **Problems at a glance:** if runs failed, warned or were interrupted in the last 7 days, a hint above the table says how many, and "Show them" filters for them.
+- **Quicker ways in:** a click on a plan name (in "Plans" or in the runs) shows only that plan's runs, and a click on a snapshot ID opens the snapshot browser. The pager has buttons for the newest and oldest page, and 10, 25, 50 or 100 runs per page.
+- **Run history clean-up:** a new "Run history" setting (default 180 days, 0 = forever) deletes older successful runs and events hourly. Failed, warning and interrupted runs and each plan's newest run are kept. Only the active server cleans up.
+
 ## [0.7.0] - 2026-12-04
 
 ### Summary

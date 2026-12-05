@@ -42,6 +42,26 @@ use crate::role::{Mode, RoleFile};
 /// Poll interval for paired agents.
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Deletes runs and events older than the `history_days` setting (see [`Db::prune_history`]).
+/// A standby leaves its copy alone: it gets the database from the active server.
+fn prune_history(st: &State) {
+    if st.mode() != Mode::Active {
+        return;
+    }
+    let days = match st.db.setting(db::HISTORY_DAYS_KEY) {
+        Ok(v) => v.and_then(|d| d.parse().ok()).unwrap_or(db::DEFAULT_HISTORY_DAYS),
+        Err(e) => return tracing::error!("reading history setting: {e:#}"),
+    };
+    if days == 0 {
+        return;
+    }
+    match st.db.prune_history(Utc::now() - chrono::Duration::days(days.into())) {
+        Ok((0, 0)) => {}
+        Ok((runs, events)) => tracing::info!("history: deleted {runs} runs and {events} events older than {days} days"),
+        Err(e) => tracing::error!("deleting old history: {e:#}"),
+    }
+}
+
 pub struct AppState {
     pub data: PathBuf,
     pub db: Db,
@@ -231,6 +251,18 @@ pub async fn run(data: PathBuf, listen: SocketAddr, api_listen: SocketAddr) -> R
         });
     }
     tokio::spawn(replica::standby_loop(st.clone()));
+
+    // delete old run history (active only), hourly
+    {
+        let st = st.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                prune_history(&st);
+                tokio::time::sleep(Duration::from_secs(3600 - 60)).await;
+            }
+        });
+    }
 
     // refresh OAuth tokens of the central rclone.conf in time (active only)
     {

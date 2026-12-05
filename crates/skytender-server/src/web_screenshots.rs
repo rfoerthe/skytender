@@ -93,6 +93,8 @@ fn job(
         mbit: mbit.into(),
         retries,
         snapshot: snap.into(),
+        snapshot_href: if snap == "–" { String::new() } else { format!("/nodes/n1/targets/pcloud/snapshots/{snap}?path=/") },
+        plan_key: plan.into(),
         error: err.into(),
         detail: detail.into(),
     }
@@ -385,8 +387,12 @@ fn render_screenshot_pages() {
         targets: vec!["kdrive".into(), "pcloud".into()],
         jobs,
         runs_page: 1,
-        runs_pages: 13,
+        runs_pages: 4,
         runs_total: 128,
+        runs_summary: "Page 1 of 4 · 37 of 128 runs · 91 unchanged hidden".into(),
+        runs_problems: 1,
+        filter: RunsQuery::default(),
+        filter_plans: vec![("home".into(), "home".into()), ("projects".into(), "projects".into())],
         events,
     }
     .render()
@@ -505,6 +511,7 @@ fn render_screenshot_pages() {
             smtp,
             unreachable_hours: "168".into(),
             fallback_minutes: "60".into(),
+            history_days: "180".into(),
             server_id: "server-3f2a9c81d4e7".into(),
             fleet: "a71c4e09b35d2f68".into(),
             epoch: 2,

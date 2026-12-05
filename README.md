@@ -65,7 +65,9 @@ is down or the laptop is on the road.
   - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left")
   - "Back up now"
   - Maintenance with Snapshot browser
-  - Recent runs with paging, error messages expandable via an arrow, and events (collapsed)
+  - Recent runs with filters (problems/OK, plan, trigger, period), a search for run number, snapshot ID or error text, and paging. Successful backups that found no changes are hidden unless asked for, a hint points to runs with problems in the last 7 days, and a click on a plan name filters by it, a click on a snapshot ID opens it. The filter is part of the address, so it survives a reload and can be bookmarked
+  - Error messages expandable via an arrow, and events (collapsed)
+  - Run history is cleaned up after a configurable time (Settings, default 180 days); failed runs and each plan's newest run are kept
 - **Forms** for Targets, Sources and Plans. Invalid input such as a malformed cron expression never reaches the Node.
 - **Central rclone.conf:** upload it under "Targets" (file or text) and view it with tokens and passwords hidden. The server stores it encrypted and distributes it to all Nodes; the page shows which remotes the Targets use and which Node has the current version. For OAuth tokens with a refresh token (kDrive), the server renews them itself and distributes only the valid access token – all Nodes share one token without locking each other out.
 - **Existing configuration is preserved:** When pairing, the server adopts the Plans already configured locally on an agent.

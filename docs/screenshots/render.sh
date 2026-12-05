@@ -18,8 +18,8 @@ shot() { # name width,height
     --user-data-dir="$work/profile" --window-size="$2" --screenshot="$out/$1.png" "file://$work/$1.html" >/dev/null 2>&1
 }
 shot dashboard      1440,1000
-shot node           1440,1230
+shot node           1440,1300
 shot restore        1440,860
 shot target         1440,1180
-shot settings       1440,2480
+shot settings       1440,2680
 ls -l "$out"/*.png

@@ -13,7 +13,8 @@ use skytender_proto::config::{Plan, Source, Target};
 use skytender_proto::event::{Event, EventKind};
 use skytender_proto::status::JobRecord;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -154,6 +155,76 @@ pub struct Db {
 
 fn ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Setting `history_days`: runs and events older than this are deleted (0 = keep everything).
+pub const HISTORY_DAYS_KEY: &str = "history_days";
+pub const DEFAULT_HISTORY_DAYS: u32 = 180;
+
+/// Which of a Node's runs "Recent runs" lists. The default lists all of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunFilter {
+    /// Job statuses as stored (`"failed"`, …); empty = any.
+    pub statuses: Vec<&'static str>,
+    /// Plan or task key (`home`, `prune:pcloud`).
+    pub plan: Option<String>,
+    /// Trigger as stored (`"catch_up"`, …).
+    pub trigger: Option<&'static str>,
+    pub since: Option<DateTime<Utc>>,
+    /// Leave out successful backups that found no new or changed files.
+    pub hide_unchanged: bool,
+    /// Free text: run number, start of a snapshot ID, plan, target, error or result text.
+    pub text: Option<String>,
+}
+
+/// A successful backup that found nothing new or changed. Records without file counts
+/// (older agents) don't count as unchanged.
+const UNCHANGED: &str = "COALESCE(status = 'success' AND COALESCE(json_extract(body, '$.kind'), 'backup') = 'backup' \
+    AND json_extract(body, '$.files_new') = 0 AND json_extract(body, '$.files_changed') = 0, 0)";
+
+impl RunFilter {
+    /// WHERE condition and its positional arguments.
+    fn sql(&self, node: &str) -> (String, Vec<Value>) {
+        let mut w = vec!["node_id = ?".to_string()];
+        let mut a = vec![Value::Text(node.into())];
+        if !self.statuses.is_empty() {
+            w.push(format!("status IN ({})", vec!["?"; self.statuses.len()].join(", ")));
+            a.extend(self.statuses.iter().map(|s| Value::Text(s.to_string())));
+        }
+        if let Some(p) = &self.plan {
+            w.push("plan = ?".into());
+            a.push(Value::Text(p.clone()));
+        }
+        if let Some(t) = self.trigger {
+            w.push("json_extract(body, '$.trigger') = ?".into());
+            a.push(Value::Text(t.into()));
+        }
+        if let Some(t) = self.since {
+            w.push("started_at >= ?".into());
+            a.push(Value::Text(ts(t)));
+        }
+        if self.hide_unchanged {
+            w.push(format!("NOT {UNCHANGED}"));
+        }
+        if let Some(q) = self.text.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            // LIKE is case-insensitive for ASCII; snapshot IDs match from their start.
+            let like = Value::Text(format!("%{}%", like_escape(q)));
+            w.push(
+                r"(CAST(id AS TEXT) = ? OR json_extract(body, '$.snapshot_id') LIKE ? ESCAPE '\'
+                  OR plan LIKE ? ESCAPE '\' OR json_extract(body, '$.target') LIKE ? ESCAPE '\'
+                  OR json_extract(body, '$.error') LIKE ? ESCAPE '\' OR json_extract(body, '$.detail') LIKE ? ESCAPE '\')"
+                    .into(),
+            );
+            a.push(Value::Text(q.trim_start_matches('#').into()));
+            a.push(Value::Text(format!("{}%", like_escape(q))));
+            a.extend(std::iter::repeat_n(like, 4));
+        }
+        (w.join(" AND "), a)
+    }
+}
+
+fn like_escape(s: &str) -> String {
+    s.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
 }
 
 fn parse_ts(s: Option<String>) -> Option<DateTime<Utc>> {
@@ -526,18 +597,49 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// One page of a Node's runs, newest first.
-    pub fn jobs_page(&self, node: &str, limit: usize, offset: usize) -> Result<Vec<JobRecord>> {
+    /// One page of a Node's runs that match `f`, newest first.
+    pub fn jobs_page(&self, node: &str, f: &RunFilter, limit: usize, offset: usize) -> Result<Vec<JobRecord>> {
+        let (cond, mut args) = f.sql(node);
+        args.push(Value::Integer(limit as i64));
+        args.push(Value::Integer(offset as i64));
         let c = self.c();
-        let mut st =
-            c.prepare("SELECT body FROM jobs WHERE node_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2 OFFSET ?3")?;
-        let rows = st.query_map(params![node, limit as i64, offset as i64], |r| from_json(&r.get::<_, String>(0)?))?;
+        let mut st = c.prepare(&format!("SELECT body FROM jobs WHERE {cond} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?"))?;
+        let rows = st.query_map(params_from_iter(args), |r| from_json(&r.get::<_, String>(0)?))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn job_count(&self, node: &str) -> Result<usize> {
-        let n: i64 = self.c().query_row("SELECT COUNT(*) FROM jobs WHERE node_id = ?1", params![node], |r| r.get(0))?;
+    /// Number of a Node's runs that match `f`.
+    pub fn job_count(&self, node: &str, f: &RunFilter) -> Result<usize> {
+        let (cond, args) = f.sql(node);
+        let n: i64 = self.c().query_row(&format!("SELECT COUNT(*) FROM jobs WHERE {cond}"), params_from_iter(args), |r| r.get(0))?;
         Ok(n as usize)
+    }
+
+    /// The plans and maintenance tasks a Node has runs of: (plan key, job kind, target), by key.
+    pub fn job_plans(&self, node: &str) -> Result<Vec<(String, String, String)>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT plan, COALESCE(json_extract(body, '$.kind'), 'backup'), COALESCE(json_extract(body, '$.target'), '')
+             FROM jobs WHERE node_id = ?1 GROUP BY plan ORDER BY plan",
+        )?;
+        let rows = st.query_map([node], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes history older than `before`: all events, and the successful runs except each
+    /// plan's newest. Runs that failed, warned or were interrupted are kept. Returns the number
+    /// of (runs, events) deleted.
+    pub fn prune_history(&self, before: DateTime<Utc>) -> Result<(usize, usize)> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let jobs = tx.execute(
+            "DELETE FROM jobs WHERE started_at < ?1 AND status = 'success'
+               AND started_at < (SELECT MAX(j.started_at) FROM jobs j WHERE j.node_id = jobs.node_id AND j.plan = jobs.plan)",
+            [ts(before)],
+        )?;
+        let events = tx.execute("DELETE FROM events WHERE ts < ?1", [ts(before)])?;
+        tx.commit()?;
+        Ok((jobs, events))
     }
 
     pub fn recent_events(&self, node: &str, limit: usize) -> Result<Vec<Event>> {
@@ -681,6 +783,80 @@ mod tests {
         db.bump_revs_for_target("pcloud").unwrap();
         db.bump_revs_for_target("other").unwrap();
         assert_eq!(db.node("n").unwrap().unwrap().config_rev, 2);
+    }
+
+    fn run(id: i64, plan: &str, status: &str, age_days: i64, extra: &str) -> Event {
+        let t = Utc::now() - chrono::Duration::days(age_days) - chrono::Duration::minutes(id);
+        let job: JobRecord = serde_json::from_str(&format!(
+            r#"{{"id":{id},"plan":"{plan}","target":"pcloud","trigger":"schedule","initial":false,
+                "started_at":"{}","status":"{status}","retries":0,"file_errors":0{extra}}}"#,
+            t.to_rfc3339()
+        ))
+        .unwrap();
+        Event { seq: id, ts: t, kind: EventKind::JobFinished { job } }
+    }
+
+    fn ids(db: &Db, f: &RunFilter) -> Vec<i64> {
+        db.jobs_page("n", f, 100, 0).unwrap().iter().map(|j| j.id).collect()
+    }
+
+    #[test]
+    fn run_filters() {
+        let db = Db::open_in_memory().unwrap();
+        let unchanged = r#","files_new":0,"files_changed":0,"snapshot_id":"abc12345ff""#;
+        db.insert_events(
+            "n",
+            &[
+                run(1, "home", "success", 20, r#","files_new":5,"files_changed":0,"snapshot_id":"9f3c2a71aa""#),
+                run(2, "home", "success", 0, unchanged),
+                run(3, "home", "failed", 0, r#","error":"rclone: 503 Service_Unavailable""#),
+                run(4, "docs", "warning", 0, r#","files_new":0,"files_changed":0"#),
+                run(5, "prune:pcloud", "success", 0, r#","kind":"prune","files_new":0,"files_changed":0"#),
+                run(6, "docs", "success", 0, r#","snapshot_id":"77aa""#), // older agent: no file counts
+            ],
+        )
+        .unwrap();
+        db.insert_events("other", &[run(7, "home", "failed", 0, "")]).unwrap();
+        let all = RunFilter::default();
+        assert_eq!(ids(&db, &all), [2, 3, 4, 5, 6, 1], "newest first, only this node");
+        assert_eq!(db.job_count("n", &all).unwrap(), 6);
+        let hide = RunFilter { hide_unchanged: true, ..all.clone() };
+        assert_eq!(ids(&db, &hide), [3, 4, 5, 6, 1], "only #2 is an unchanged backup");
+        let f = RunFilter { statuses: vec!["failed", "warning"], ..all.clone() };
+        assert_eq!(ids(&db, &f), [3, 4]);
+        assert_eq!(ids(&db, &RunFilter { plan: Some("docs".into()), ..all.clone() }), [4, 6]);
+        assert_eq!(ids(&db, &RunFilter { trigger: Some("retry"), ..all.clone() }), Vec::<i64>::new());
+        assert_eq!(ids(&db, &RunFilter { since: Some(Utc::now() - chrono::Duration::days(7)), ..all.clone() }), [2, 3, 4, 5, 6]);
+        let text = |q: &str| ids(&db, &RunFilter { text: Some(q.into()), ..all.clone() });
+        assert_eq!(text("#4"), [4], "run number");
+        assert_eq!(text("9F3C"), [1], "start of a snapshot ID");
+        assert_eq!(text("3c2a"), Vec::<i64>::new(), "snapshot IDs match from their start only");
+        assert_eq!(text("503 service"), [3], "error text, any case");
+        assert_eq!(text("%"), Vec::<i64>::new(), "LIKE wildcards are literal");
+        assert_eq!(text("service_"), [3]);
+        assert_eq!(text("prune"), [5], "plan/task key");
+        let plans: Vec<String> = db.job_plans("n").unwrap().into_iter().map(|p| format!("{}/{}/{}", p.0, p.1, p.2)).collect();
+        assert_eq!(plans, ["docs/backup/pcloud", "home/backup/pcloud", "prune:pcloud/prune/pcloud"]);
+    }
+
+    #[test]
+    fn prune_history_keeps_problems_and_newest() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_events(
+            "n",
+            &[
+                run(1, "home", "success", 200, ""),
+                run(2, "home", "failed", 200, ""),
+                run(3, "home", "success", 1, ""),
+                run(4, "docs", "success", 300, ""), // docs' newest run: kept however old
+                run(5, "docs", "interrupted", 400, ""),
+            ],
+        )
+        .unwrap();
+        let (runs, events) = db.prune_history(Utc::now() - chrono::Duration::days(180)).unwrap();
+        assert_eq!((runs, events), (1, 4));
+        assert_eq!(ids(&db, &RunFilter::default()), [3, 2, 4, 5]);
+        assert_eq!(db.recent_events("n", 10).unwrap().len(), 1);
     }
 
     fn toml_target() -> Target {
