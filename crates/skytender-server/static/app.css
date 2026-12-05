@@ -323,6 +323,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); padding: 
 input[name=code] { font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 textarea { font: 12.5px/1.5 var(--mono); }
 /* Live plain-English reading under a cron input (app.js keeps it current) */
+.repo-url { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.repo-url code { color: var(--fg); }
 .cron-hint { display: block; min-height: 1.4em; margin-top: 6px; font-size: 12.5px; font-weight: 450; color: var(--muted); }
 .cron-hint.ok { color: var(--fg); }
 .cron-hint.ok::before { content: "→ "; color: var(--muted); }

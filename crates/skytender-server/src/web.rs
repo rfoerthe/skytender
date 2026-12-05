@@ -1072,6 +1072,49 @@ struct TargetFormTpl {
     original: String,
     err: String,
     f: TargetForm,
+    remotes: Vec<RemoteOption>,
+}
+
+/// One entry of the target form's remote dropdown.
+struct RemoteOption {
+    value: String,
+    label: String,
+    selected: bool,
+}
+
+/// The rclone remote of a target that writes to a directory on the node itself: rclone's
+/// built-in local backend, which needs no entry in rclone.conf.
+pub(crate) const LOCAL_REMOTE: &str = ":local";
+
+/// The target form's remote dropdown: "local" first, then the remotes of the central
+/// rclone.conf. A `current` remote that is neither (removed from rclone.conf, another
+/// `:backend`) stays selectable, so saving the form doesn't change it.
+fn remote_options(conf: &[crate::rclone::Remote], current: &str) -> Vec<RemoteOption> {
+    let mut out = vec![RemoteOption {
+        value: LOCAL_REMOTE.into(),
+        label: "local (directory on the node)".into(),
+        selected: current == LOCAL_REMOTE,
+    }];
+    out.extend(conf.iter().map(|r| RemoteOption {
+        value: r.name.clone(),
+        label: if r.kind.is_empty() { r.name.clone() } else { format!("{} ({})", r.name, r.kind) },
+        selected: current == r.name,
+    }));
+    if !current.is_empty() && !out.iter().any(|o| o.selected) {
+        out.push(RemoteOption {
+            value: current.into(),
+            label: format!("{current} (not in rclone.conf)"),
+            selected: true,
+        });
+    }
+    out
+}
+
+fn target_form(st: &State, original: String, err: String, f: TargetForm) -> WebResult {
+    let conf = crate::rclone::load(st)?;
+    let conf = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
+    let remotes = remote_options(&conf, f.remote.trim());
+    html(TargetFormTpl { nav: "targets", original, err, f, remotes })
 }
 
 #[derive(Template)]
@@ -1811,6 +1854,21 @@ impl TargetForm {
     }
 }
 
+impl TargetForm {
+    /// The restic repository a node gets on this target, with a placeholder for the node ID –
+    /// normalized like [`save_target`] and [`Target::repository`] do. `None` until name, remote
+    /// and base path are all filled in. app.js keeps it current while the user types.
+    fn repo_url(&self) -> Option<String> {
+        let remote = self.remote.trim().trim_end_matches(':');
+        let base = self.base_path.trim();
+        if self.name.trim().is_empty() || remote.is_empty() || base.is_empty() {
+            return None;
+        }
+        let base = base.trim_end_matches('/');
+        Some(format!("rclone:{remote}:{base}/<node ID>"))
+    }
+}
+
 fn target_users(st: &State, name: &str) -> WebResult<Vec<String>> {
     let names: HashMap<String, String> =
         st.db.nodes()?.into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
@@ -1995,7 +2053,7 @@ async fn rclone_delete(AxState(st): AxState<State>) -> WebResult {
     Ok(back("/targets", Some("Central rclone.conf removed – the nodes are back to their local one"), None))
 }
 
-async fn target_new() -> WebResult {
+async fn target_new(AxState(st): AxState<State>) -> WebResult {
     let mut f = TargetForm::from_target(&Target {
         name: String::new(),
         remote: String::new(),
@@ -2005,12 +2063,12 @@ async fn target_new() -> WebResult {
         maintenance: Maintenance::default(),
     });
     f.name.clear();
-    html(TargetFormTpl { nav: "targets", original: String::new(), err: String::new(), f })
+    target_form(&st, String::new(), String::new(), f)
 }
 
 async fn target_edit(AxState(st): AxState<State>, Path(name): Path<String>) -> WebResult {
     let t = st.db.target(&name)?.ok_or_else(|| WebError("Unknown target".into()))?;
-    html(TargetFormTpl { nav: "targets", original: name, err: String::new(), f: TargetForm::from_target(&t) })
+    target_form(&st, name, String::new(), TargetForm::from_target(&t))
 }
 
 async fn target_create(st: AxState<State>, f: Form<TargetForm>) -> WebResult {
@@ -2066,6 +2124,11 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         Some("Connections: 1 to 64".to_string())
     } else if t.base_path.is_empty() {
         Some("Base path is missing".to_string())
+    } else if t.remote == LOCAL_REMOTE && !t.base_path.starts_with('/') {
+        Some(format!(
+            "For local, the base path is a directory on the node and must be absolute, e.g. /srv/backup. You entered: {}",
+            t.base_path
+        ))
     } else if original != t.name && st.db.target(&t.name)?.is_some() {
         Some(format!("Target '{}' already exists", t.name))
     } else if !original.is_empty() && original != t.name && !target_users(&st, &original)?.is_empty() {
@@ -2074,7 +2137,7 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         None
     };
     if let Some(e) = err {
-        return html(TargetFormTpl { nav: "targets", original, err: e, f: TargetForm::from_target(&t) });
+        return target_form(&st, original, e, TargetForm::from_target(&t));
     }
     if !original.is_empty() && original != t.name {
         st.db.delete_target(&original)?;
@@ -2514,6 +2577,83 @@ mod tests {
             seen: When::default(),
             fleet: "00f382f1aba50257".into(),
         }
+    }
+
+    #[test]
+    fn target_form_previews_repo_url_once_filled_in() {
+        let form = |name: &str, remote: &str, base: &str| TargetForm {
+            name: name.into(),
+            remote: remote.into(),
+            base_path: base.into(),
+            connections: 16,
+            ..Default::default()
+        };
+        let render = |f| {
+            TargetFormTpl { nav: "targets", original: String::new(), err: String::new(), f, remotes: vec![] }
+                .render()
+                .unwrap()
+        };
+
+        let f = form("internxt", " internxt: ", "backups/");
+        assert_eq!(f.repo_url().as_deref(), Some("rclone:internxt:backups/<node ID>"));
+        let html = render(f);
+        assert!(html.contains("<code>rclone:internxt:backups/&#60;node ID&#62;</code>"), "{html}");
+        assert!(!html.contains(r#"data-repo-url aria-live="polite" hidden"#));
+
+        for f in [form("", "internxt", "backups"), form("x", "", "backups"), form("x", "internxt", " ")] {
+            assert_eq!(f.repo_url(), None);
+            assert!(render(f).contains(r#"data-repo-url aria-live="polite" hidden"#));
+        }
+    }
+
+    #[test]
+    fn remote_dropdown_lists_local_first_then_rclone_conf() {
+        let conf = crate::rclone::remotes("[pcloud]\ntype = pcloud\n[box]\ntype = sftp\n");
+        let opts = |current: &str| {
+            remote_options(&conf, current)
+                .into_iter()
+                .map(|o| format!("{}={}{}", o.value, o.label, if o.selected { " *" } else { "" }))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(opts(""), [":local=local (directory on the node)", "pcloud=pcloud (pcloud)", "box=box (sftp)"]);
+        assert_eq!(opts(":local")[0], ":local=local (directory on the node) *");
+        assert_eq!(opts("box")[2], "box=box (sftp) *");
+        // A remote that isn't in rclone.conf (any more) stays selected instead of silently changing.
+        assert_eq!(opts("gone").last().unwrap(), "gone=gone (not in rclone.conf) *");
+        assert_eq!(opts("gone").len(), 4);
+    }
+
+    #[test]
+    fn local_target_previews_its_directory() {
+        let f = TargetForm {
+            name: "usb".into(),
+            remote: ":local".into(),
+            base_path: "/".into(),
+            connections: 4,
+            ..Default::default()
+        };
+        assert_eq!(f.repo_url().as_deref(), Some("rclone::local:/<node ID>"));
+        let t = Target {
+            name: "usb".into(),
+            remote: ":local".into(),
+            base_path: "/".into(),
+            connections: 4,
+            password_file: None,
+            maintenance: Maintenance::default(),
+        };
+        assert_eq!(t.repository("<node ID>"), "rclone::local:/<node ID>");
+        let html = TargetFormTpl {
+            nav: "targets",
+            original: "usb".into(),
+            err: String::new(),
+            remotes: remote_options(&[], &f.remote),
+            f,
+        }
+        .render()
+        .unwrap();
+        assert!(html.contains(r#"<option value=":local" selected>"#), "{html}");
+        assert!(html.contains(r#"placeholder="/srv/backup""#));
+        assert!(html.contains("upload an rclone.conf"));
     }
 
     #[test]

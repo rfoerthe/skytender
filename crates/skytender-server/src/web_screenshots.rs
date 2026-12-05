@@ -518,6 +518,17 @@ fn render_screenshot_pages() {
     };
     write(
         "target",
-        TargetFormTpl { nav: "targets", original: "pcloud".into(), err: String::new(), f }.render().unwrap(),
+        TargetFormTpl {
+            nav: "targets",
+            original: "pcloud".into(),
+            err: String::new(),
+            f,
+            remotes: remote_options(
+                &crate::rclone::remotes("[pcloud]\ntype = pcloud\n[kdrive]\ntype = kdrive\n"),
+                "pcloud",
+            ),
+        }
+        .render()
+        .unwrap(),
     );
 }
