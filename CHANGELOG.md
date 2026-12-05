@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Failed runs show the real cause instead of a retry notice:** when restic gave up, the error in the run list and in alerts could be one of its "… returned error, retrying after …" notices, because restic's final error was dropped. Backups, checks and clean-ups now show that final error, and retry notices only appear when there is nothing else.
+- **Unreadable lock files on the storage are explained:** if the storage lists a lock file it can no longer read (seen with Internxt, whose listing can keep entries whose data is gone), restic can't lock the repo and every backup and check fails with "unable to create lock in backend: <lock/…> does not exist". The error now says what happened and that `restic unlock` can't remove such a lock.
+
 ## [0.7.0] - 2026-12-04
 
 ### Summary

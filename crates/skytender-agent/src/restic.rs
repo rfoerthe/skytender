@@ -118,6 +118,11 @@ enum Message {
         #[serde(default)]
         item: String,
     },
+    /// restic's final error before it exits (printed on stderr even in `--json` mode).
+    ExitError {
+        #[serde(default)]
+        message: String,
+    },
     #[serde(other)]
     Other,
 }
@@ -133,21 +138,61 @@ pub struct BackupOutcome {
     pub error_samples: Vec<String>,
     /// Last non-JSON lines from stderr.
     pub stderr_tail: Vec<String>,
+    /// Message of restic's final `exit_error` JSON line.
+    pub exit_error: Option<String>,
     pub cancelled: bool,
 }
 
 impl BackupOutcome {
-    /// Short error description from stderr (Fatal lines preferred).
+    /// Short error description: restic's exit error, preceded by the last Fatal/error
+    /// lines from stderr. Backend retry notices are skipped – they are not the cause.
     pub fn error_text(&self) -> Option<String> {
-        let fatal: Vec<&str> =
-            self.stderr_tail.iter().map(String::as_str).filter(|l| l.contains("Fatal") || l.contains("error")).collect();
-        let lines: Vec<&str> = if fatal.is_empty() {
-            self.stderr_tail.iter().rev().take(3).rev().map(String::as_str).collect()
-        } else {
-            fatal.into_iter().rev().take(3).rev().collect()
-        };
+        if let Some(t) = self.exit_error.as_deref().and_then(ghost_lock_text) {
+            return Some(t);
+        }
+        let tail: Vec<&str> = self.stderr_tail.iter().map(String::as_str).filter(|l| !is_retry_notice(l)).collect();
+        let fatal: Vec<&str> = tail.iter().copied().filter(|l| l.contains("Fatal") || l.contains("error")).collect();
+        let keep = if self.exit_error.is_some() { 2 } else { 3 };
+        let mut lines: Vec<&str> = if fatal.is_empty() { tail } else { fatal };
+        lines.drain(..lines.len().saturating_sub(keep));
+        if let Some(e) = self.exit_error.as_deref().filter(|e| !lines.contains(e)) {
+            lines.push(e);
+        }
+        if lines.is_empty() {
+            // nothing but retry notices: the last one is still better than nothing
+            lines.extend(self.stderr_tail.last().map(String::as_str));
+        }
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
+}
+
+/// restic's notice that a backend call failed and will be repeated
+/// ("Load(<data/…>, 0, 0) returned error, retrying after 720ms: …").
+fn is_retry_notice(line: &str) -> bool {
+    line.to_ascii_lowercase().contains("retrying after")
+}
+
+/// restic could not create its lock because the backend lists a lock file that it
+/// then cannot load ("unable to create lock in backend: <lock/043e1dffcf> does not
+/// exist"). Seen with Internxt, whose folder listing can keep entries whose data is
+/// gone; `restic unlock` skips such locks, so the error repeats on every run until
+/// the entry disappears from the listing. Returns the error with an explanation.
+fn ghost_lock_text(msg: &str) -> Option<String> {
+    let msg = msg.trim();
+    if !msg.contains("unable to create lock in backend")
+        || !(msg.contains("does not exist") || msg.contains("no such file"))
+    {
+        return None;
+    }
+    let lock = msg
+        .split_once("<lock/")
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map_or_else(|| "a lock file".to_string(), |(id, _)| format!("lock file locks/{id}…"));
+    Some(format!(
+        "{msg} – the storage lists {lock} but cannot read it (its listing is out of sync with \
+         its data; seen with Internxt). restic unlock cannot remove such a lock: the error \
+         persists until the provider drops the entry or it is deleted from the repo's locks/ folder"
+    ))
 }
 
 const STDERR_TAIL: usize = 30;
@@ -306,24 +351,57 @@ pub struct JsonRun {
     pub stderr_tail: Vec<String>,
     /// Messages with `message_type: error`/`exit_error` (e.g. from `check`).
     pub json_errors: Vec<String>,
+    /// Message of restic's final `exit_error` line (also in `json_errors`).
+    pub exit_error: Option<String>,
+    /// Latest backend retry notice; kept out of `json_errors` so it can't crowd out the cause.
+    pub last_retry: Option<String>,
     pub cancelled: bool,
 }
 
+/// At most this many `error` messages are kept (the `exit_error` always is).
+const JSON_ERRORS: usize = 20;
+
 impl JsonRun {
+    /// Records a JSON `error`/`exit_error` message (multi-line text joined with " / ").
+    pub fn push_json_error(&mut self, is_exit: bool, msg: &str) {
+        let msg = msg.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ");
+        if msg.is_empty() {
+            return;
+        }
+        if is_exit {
+            self.exit_error = Some(msg.clone());
+        } else if is_retry_notice(&msg) {
+            self.last_retry = Some(msg);
+            return;
+        } else if self.json_errors.len() >= JSON_ERRORS {
+            return;
+        }
+        self.json_errors.push(msg);
+    }
+
     pub fn error_text(&self) -> String {
-        if !self.json_errors.is_empty() {
-            // first error message, restic's repair hint, final Fatal text
-            let mut parts: Vec<&str> = vec![self.json_errors[0].as_str()];
-            parts.extend(self.json_errors.iter().filter(|m| m.contains("restic repair")).map(String::as_str));
-            if let Some(last) = self.json_errors.last().filter(|l| l.starts_with("Fatal")) {
+        if let Some(t) = self.exit_error.as_deref().and_then(ghost_lock_text) {
+            return t;
+        }
+        if let Some(first) = self.json_errors.first() {
+            // first error message, restic's repair hint, final Fatal/exit text
+            let mut parts: Vec<&str> = vec![first];
+            parts.extend(self.json_errors.iter().map(String::as_str).filter(|m| m.contains("restic repair")));
+            if let Some(last) =
+                self.json_errors.last().filter(|l| l.starts_with("Fatal") || Some(l.as_str()) == self.exit_error.as_deref())
+            {
                 parts.push(last);
             }
             parts.dedup();
             return parts.join(" · ");
         }
-        let fatal: Vec<&str> =
-            self.stderr_tail.iter().map(String::as_str).filter(|l| l.contains("Fatal") || l.contains("error")).collect();
-        let lines: Vec<&str> = if fatal.is_empty() { self.stderr_tail.iter().map(String::as_str).collect() } else { fatal };
+        let tail: Vec<&str> = self.stderr_tail.iter().map(String::as_str).filter(|l| !is_retry_notice(l)).collect();
+        let fatal: Vec<&str> = tail.iter().copied().filter(|l| l.contains("Fatal") || l.contains("error")).collect();
+        let lines: Vec<&str> = if fatal.is_empty() { tail } else { fatal };
+        if lines.is_empty() {
+            // nothing but retry notices: the last one is still better than nothing
+            return self.last_retry.clone().or_else(|| self.stderr_tail.last().cloned()).unwrap_or_default();
+        }
         lines[lines.len().saturating_sub(3)..].join("\n")
     }
 }
@@ -364,16 +442,13 @@ impl Tools {
             {
                 match v.get("message_type").and_then(|m| m.as_str()) {
                     Some("summary") => out.summary = Some(v.clone()),
-                    Some("error") | Some("exit_error") if out.json_errors.len() < 20 => {
+                    Some(kind @ ("error" | "exit_error")) => {
                         let msg = v
                             .get("message")
                             .and_then(|m| m.as_str())
                             .or_else(|| v.pointer("/error/message").and_then(|m| m.as_str()))
                             .unwrap_or_default();
-                        let msg = msg.split("\n").map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ");
-                        if !msg.is_empty() {
-                            out.json_errors.push(msg);
-                        }
+                        out.push_json_error(kind == "exit_error", msg);
                     }
                     _ => {}
                 }
@@ -518,6 +593,13 @@ fn handle_line<F: FnMut(Progress)>(line: &str, out: &mut BackupOutcome, on_progr
                         Some(m) => format!("{item}: {m}"),
                         None => format!("{item}: {error}"),
                     });
+                }
+                return;
+            }
+            Ok(Message::ExitError { message }) => {
+                let message = message.trim();
+                if !message.is_empty() {
+                    out.exit_error = Some(message.to_string());
                 }
                 return;
             }
@@ -704,6 +786,75 @@ mod tests {
             run.error_text(),
             "pack 7a4d: does not exist · restic repair packs 7a4d / restic repair snapshots --forget · Fatal: repository contains errors"
         );
+    }
+
+    // Captured from restic 0.20 against an Internxt repo whose listing kept a lock
+    // file that could no longer be loaded.
+    const GHOST_EXIT: &str = r#"{"message_type":"exit_error","code":1,"message":"unable to create lock in backend: <lock/043e1dffcf> does not exist"}"#;
+
+    #[test]
+    fn backup_error_text_uses_exit_error_not_retries() {
+        let (out, _) = feed(&[
+            ("Load(<lock/a67649e40f>, 0, 0) returned error, retrying after 5.489507548s: <lock/a67649e40f> does not exist", true),
+            ("Load(<lock/043e1dffcf>, 0, 0) returned error, retrying after 4.708441471s: <lock/043e1dffcf> does not exist", true),
+            ("Load(<lock/043e1dffcf>, 0, 0) failed: <lock/043e1dffcf> does not exist", true),
+            (GHOST_EXIT, true),
+        ]);
+        assert_eq!(out.retries, 2);
+        assert_eq!(out.file_errors, 0);
+        let text = out.error_text().unwrap();
+        assert!(text.starts_with("unable to create lock in backend: <lock/043e1dffcf> does not exist – "), "{text}");
+        assert!(text.contains("locks/043e1dffcf…") && text.contains("restic unlock cannot remove"), "{text}");
+        assert!(!text.contains("retrying"), "{text}");
+
+        let (out, _) = feed(&[
+            ("Save(<data/abcd>) returned error, retrying after 1.2s: EOF", true),
+            (r#"{"message_type":"exit_error","code":1,"message":"unable to save snapshot: EOF"}"#, true),
+        ]);
+        assert_eq!(out.error_text().unwrap(), "unable to save snapshot: EOF");
+
+        // only retry notices: still say something
+        let (out, _) = feed(&[("Save(<data/abcd>) returned error, retrying after 1.2s: EOF", true)]);
+        assert!(out.error_text().unwrap().contains("retrying"));
+    }
+
+    #[test]
+    fn check_error_text_explains_ghost_lock() {
+        let mut run = JsonRun { exit_code: Some(1), ..Default::default() };
+        for i in 0..64 {
+            run.push_json_error(false, &format!("Load(<lock/043e1dffcf>, 0, 0) returned error, retrying after {i}ms: <lock/043e1dffcf> does not exist"));
+        }
+        for _ in 0..12 {
+            run.push_json_error(false, "Load(<lock/043e1dffcf>, 0, 0) failed: <lock/043e1dffcf> does not exist");
+        }
+        let v: serde_json::Value = serde_json::from_str(GHOST_EXIT).unwrap();
+        run.push_json_error(true, v["message"].as_str().unwrap());
+        assert_eq!(run.exit_error.as_deref(), Some("unable to create lock in backend: <lock/043e1dffcf> does not exist"));
+        let text = run.error_text();
+        assert!(text.starts_with("unable to create lock in backend: <lock/043e1dffcf> does not exist – the storage lists"), "{text}");
+
+        // local backend wording, unknown lock id
+        assert!(ghost_lock_text("unable to create lock in backend: open /r/locks/x: no such file or directory").unwrap().contains("a lock file"));
+        assert!(ghost_lock_text("unable to create lock in backend: 401 Unauthorized").is_none());
+    }
+
+    #[test]
+    fn check_error_text_skips_retries_and_keeps_exit_error() {
+        let mut run = JsonRun { exit_code: Some(1), ..Default::default() };
+        for _ in 0..30 {
+            run.push_json_error(false, "Load(<data/7a4d>, 0, 0) returned error, retrying after 1s: 502 Bad Gateway");
+        }
+        run.push_json_error(false, "pack 7a4d: does not exist");
+        for i in 0..30 {
+            run.push_json_error(false, &format!("pack {i}: does not exist"));
+        }
+        run.push_json_error(true, "repository contains errors");
+        assert_eq!(run.json_errors.len(), JSON_ERRORS + 1);
+        assert_eq!(run.error_text(), "pack 7a4d: does not exist · repository contains errors");
+
+        let mut only_retries = JsonRun { exit_code: Some(1), ..Default::default() };
+        only_retries.push_json_error(false, "Load(<data/7a4d>, 0, 0) returned error, retrying after 1s: 502 Bad Gateway");
+        assert!(only_retries.error_text().contains("502 Bad Gateway"));
     }
 
     #[test]
