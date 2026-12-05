@@ -26,7 +26,7 @@ The agent's scheduler now schedules **tasks**: every backup plan, plus three mai
 - **Snapshot list** (live from the agent, `restic snapshots --no-lock`): time, ID, plan, paths, files, size.
 - **Browser** (`restic ls --no-lock`, one level): directories first, path bar, selection via checkbox, including "entire directory".
 - **Restore job:**
-  - **Destination:** new folder `<restore_dir>/<date>-<snapshot>` (default `/var/tmp/skytender-restore`, mode 0700, overwrites nothing) or a directory of your choice. With `/` it goes back to the original location.
+  - **Destination:** new folder `<restore_dir>/<date>-<snapshot>` (default `/var/tmp/skytender-restore`, mode 0700, overwrites nothing) or a directory of your choice. With `/` it goes back to the original location. A chosen destination that doesn't exist yet is created like the nearest existing folder above it: same owner and group, same permissions without write access for others (so `/home/me/restore` belongs to `me`).
   - **Existing files:** `never` (default), `if-newer`, `if-changed` or `always`.
   - The restore runs as a job with progress and shows up in the history with its result, e.g. "21 file(s), 2.7 MiB → /var/tmp/skytender-restore/…".
 

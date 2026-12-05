@@ -177,7 +177,8 @@ pub const DEFAULT_HISTORY_DAYS: u32 = 180;
 pub struct RunFilter {
     /// Job statuses as stored (`"failed"`, …); empty = any.
     pub statuses: Vec<&'static str>,
-    /// Plan or task key (`home`, `prune:pcloud`).
+    /// Plan or task key (`home`, `prune:pcloud`), or [`restore_filter_key`] for the restores
+    /// from one target.
     pub plan: Option<String>,
     /// Trigger as stored (`"catch_up"`, …).
     pub trigger: Option<&'static str>,
@@ -195,6 +196,15 @@ const UNCHANGED: &str = "COALESCE(status = 'success' AND COALESCE(json_extract(b
     AND json_extract(body, '$.files_new') = 0 AND json_extract(body, '$.files_changed') = 0 \
     AND json_extract(body, '$.trigger') != 'manual', 0)";
 
+/// Restores are stored under a key of their own each (`restore:1`, `restore:2`, … – the
+/// agent counts from 1 again after a restart), so the plan filter picks them by target.
+const RESTORE_FILTER_PREFIX: &str = "restore@";
+
+/// Plan filter key for the restores from `target`.
+pub fn restore_filter_key(target: &str) -> String {
+    format!("{RESTORE_FILTER_PREFIX}{target}")
+}
+
 impl RunFilter {
     /// WHERE condition and its positional arguments.
     fn sql(&self, node: &str) -> (String, Vec<Value>) {
@@ -205,8 +215,13 @@ impl RunFilter {
             a.extend(self.statuses.iter().map(|s| Value::Text(s.to_string())));
         }
         if let Some(p) = &self.plan {
-            w.push("plan = ?".into());
-            a.push(Value::Text(p.clone()));
+            if let Some(target) = p.strip_prefix(RESTORE_FILTER_PREFIX) {
+                w.push("json_extract(body, '$.kind') = 'restore' AND COALESCE(json_extract(body, '$.target'), '') = ?".into());
+                a.push(Value::Text(target.into()));
+            } else {
+                w.push("plan = ?".into());
+                a.push(Value::Text(p.clone()));
+            }
         }
         if let Some(t) = self.trigger {
             w.push("json_extract(body, '$.trigger') = ?".into());
@@ -628,12 +643,14 @@ impl Db {
         Ok(n as usize)
     }
 
-    /// The plans and maintenance tasks a Node has runs of: (plan key, job kind, target), by key.
+    /// The plans, maintenance tasks and restores a Node has runs of: (plan key, job kind,
+    /// target), by key. A key can come with several targets: restore keys repeat (`restore:1`
+    /// for each target, and again after an agent restart), and a plan may have moved.
     pub fn job_plans(&self, node: &str) -> Result<Vec<(String, String, String)>> {
         let c = self.c();
         let mut st = c.prepare(
-            "SELECT plan, COALESCE(json_extract(body, '$.kind'), 'backup'), COALESCE(json_extract(body, '$.target'), '')
-             FROM jobs WHERE node_id = ?1 GROUP BY plan ORDER BY plan",
+            "SELECT DISTINCT plan, COALESCE(json_extract(body, '$.kind'), 'backup'), COALESCE(json_extract(body, '$.target'), '')
+             FROM jobs WHERE node_id = ?1 ORDER BY 1, 2, 3",
         )?;
         let rows = st.query_map([node], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -874,6 +891,29 @@ mod tests {
         let hide = RunFilter { hide_unchanged: true, ..RunFilter::default() };
         assert_eq!(ids(&db, &hide), [2], "the scheduled run is hidden, the manual one isn't");
         assert_eq!(db.job_count("n", &hide).unwrap(), 1);
+    }
+
+    #[test]
+    fn restores_filter_by_target() {
+        let db = Db::open_in_memory().unwrap();
+        let restore = r#","kind":"restore""#;
+        db.insert_events(
+            "n",
+            &[
+                run(1, "restore:1", "success", 0, restore),
+                run(2, "restore:1", "success", 0, restore), // the agent counts from 1 again after a restart
+                run(3, "restore:2", "success", 0, restore),
+                run(4, "home", "success", 0, ""),
+            ],
+        )
+        .unwrap();
+        db.c().execute("UPDATE jobs SET body = json_set(body, '$.target', 'kdrive') WHERE id = 3", []).unwrap();
+        let by = |t: &str| ids(&db, &RunFilter { plan: Some(restore_filter_key(t)), ..RunFilter::default() });
+        assert_eq!(by("pcloud"), [1, 2]);
+        assert_eq!(by("kdrive"), [3]);
+        db.c().execute("UPDATE jobs SET body = json_set(body, '$.target', 'kdrive') WHERE id = 2", []).unwrap();
+        let plans: Vec<String> = db.job_plans("n").unwrap().into_iter().map(|p| format!("{}/{}", p.0, p.2)).collect();
+        assert_eq!(plans, ["home/pcloud", "restore:1/kdrive", "restore:1/pcloud", "restore:2/kdrive"], "every target of a shared key");
     }
 
     #[test]

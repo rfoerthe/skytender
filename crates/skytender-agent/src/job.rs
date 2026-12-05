@@ -434,7 +434,8 @@ async fn run_restore(spec: &JobSpec, progress: SharedProgress, cancel: watch::Re
             bail!("invalid path in snapshot: {p}");
         }
     }
-    let dest = match req.destination.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+    let custom = req.destination.as_deref().map(str::trim).filter(|d| !d.is_empty());
+    let dest = match custom {
         Some(d) => PathBuf::from(d),
         None => default_restore_dest(&spec.restore_dir, &req.snapshot),
     };
@@ -442,7 +443,13 @@ async fn run_restore(spec: &JobSpec, progress: SharedProgress, cancel: watch::Re
         bail!("destination path must be absolute: {}", dest.display());
     }
     if !dest.exists() {
-        restic::create_private_dir(&dest)?;
+        // The restore directory is private (other users must not read restored data); a
+        // destination someone picked is created like the folder it is in.
+        if custom.is_some() {
+            restic::create_dir_like_parent(&dest)?;
+        } else {
+            restic::create_private_dir(&dest)?;
+        }
     }
     let mut args = vec![
         "restore".to_string(),

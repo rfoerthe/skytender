@@ -71,8 +71,9 @@
   <div class="empty"><svg class="i"><use href="#i-inbox"/></svg><strong>No runs yet</strong>
     <p>Runs show up here once a plan has run on the node – on its schedule, or right away with “Back up now”.</p></div>
   {% else %}
-  {#- hx-preserve: the 5 s refresh leaves the filter bar alone (focus, typed text, open menus);
-      app.js keeps the address bar in step with it. #}
+  {#- The 5 s refresh leaves the filter bar alone (focus, typed text, open menus): app.js swaps
+      the content around it, with hx-preserve as the fallback. app.js also keeps the address
+      bar in step with it. #}
   <form id="runs-filter" class="filters" role="search" hx-preserve="true"
     hx-get="/p/nodes/{{ node.id }}" hx-target="#node-body" hx-swap="innerHTML" hx-sync="#node-body:replace"
     hx-trigger="input delay:250ms, submit" hx-include="this">{#- not the inherited #runs-page: a new filter starts on page 1 #}

@@ -7,7 +7,7 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
-- **Filter and search "Recent runs":** the node page has a filter bar above the runs: All / Problems / OK, plan or maintenance task, trigger, period (24 hours, 7 days, 30 days) and a search for the run number (`#912`), the start of a snapshot ID, or text in the error or result. The filter stays put while the page refreshes and is part of the address, so a reload or a bookmark shows the same runs.
+- **Filter and search "Recent runs":** the node page has a filter bar above the runs: All / Problems / OK, plan, maintenance task or restores (per target), trigger, period (24 hours, 7 days, 30 days) and a search for the run number (`#912`), the start of a snapshot ID, or text in the error or result. The filter stays put while the page refreshes (an open list stays open) and is part of the address, so a reload or a bookmark shows the same runs.
 - **Unchanged runs can be hidden:** untick "Show unchanged" (ticked by default) to leave out scheduled backups that succeeded without finding new or changed files; the line under the table then says how many are hidden. Runs started with "Back up now" are always listed, a search always includes them, and clicking a plan name keeps the setting.
 - **Problems at a glance:** if runs failed, warned or were interrupted in the last 7 days, a hint above the table says how many, and "Show them" filters for them.
 - **Quicker ways in:** a click on a plan name (in "Plans" or in the runs) shows only that plan's runs, and a click on a snapshot ID opens the snapshot browser. The pager has buttons for the newest and oldest page, and 10, 25, 50 or 100 runs per page.
@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format is based on
 - **"Maintenance & Snapshots" can be collapsed** and starts closed. A badge next to the heading still shows a failing, warning or running maintenance task. The open/closed state of both sections is remembered in the browser.
 
 ### Fixed
+- **A new restore destination belongs to the right user:** when a restore went to a folder of your choice that didn't exist yet, the agent (running as root) created it as root with mode 0700, so e.g. `/home/me/restore2` couldn't be opened without sudo. It is now created with the owner, group and permissions of the folder it is in (never writable for others); the hint under the field says so. The agent's own restore directory stays private (0700).
 - **Failed runs show the real cause instead of a retry notice:** when restic gave up, the error in the run list and in alerts could be one of its "… returned error, retrying after …" notices, because restic's final error was dropped. Backups, checks and clean-ups now show that final error, and retry notices only appear when there is nothing else.
 - **Unreadable lock files on the storage are explained:** if the storage lists a lock file it can no longer read (seen with Internxt, whose listing can keep entries whose data is gone), restic can't lock the repo and every backup and check fails with "unable to create lock in backend: <lock/…> does not exist". The error now says what happened and that `restic unlock` can't remove such a lock.
 

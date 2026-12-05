@@ -31,7 +31,7 @@
   <label class="check"><input type="radio" name="dest_mode" value="default" checked> <span>a new folder in the agent's restore directory (<code>{{ restore_dir }}</code>) – <strong>overwrites nothing</strong></span></label>
   <label class="check"><input type="radio" name="dest_mode" value="custom"> <span>a custom destination directory on the node:</span></label>
   <input name="dest" placeholder="/ (= original location) or e.g. /home/me/restore" size="40">
-  <p class="muted">restic recreates the full original path under the destination (destination <code>/</code> = back to the original location).</p>
+  <p class="muted">restic recreates the full original path under the destination (destination <code>/</code> = back to the original location). A destination that doesn't exist yet is created with the owner and permissions of the folder it is in.</p>
   <label>Existing files
     <select name="overwrite">
       {% for (value, label) in modes %}<option value="{{ value }}">{{ label }}</option>{% endfor %}

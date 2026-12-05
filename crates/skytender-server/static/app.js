@@ -159,8 +159,8 @@
   });
 
   // ---------------------------------------------------------------- Run filter
-  // "Recent runs" keeps its view state in form#runs-filter (hx-preserve, so the 5 s refresh
-  // leaves it alone) plus #runs-page. Links with data-runs-set="plan=x&status=ok" change the
+  // "Recent runs" keeps its view state in form#runs-filter (the 5 s refresh leaves it alone,
+  // see below) plus #runs-page. Links with data-runs-set="plan=x&status=ok" change the
   // filter in place; data-runs-reset clears it first, except the display preferences page size
   // and "Show unchanged". Their href is the same view as a plain page load. The address bar follows the filter, so a reload or a
   // bookmark shows the same runs.
@@ -200,20 +200,52 @@
     const runs = document.getElementById('runs');
     if (runs && runs.getBoundingClientRect().top < 0) runs.scrollIntoView({ behavior: 'smooth' });
   });
-  // hx-preserve keeps the filter bar by taking it out of the page and putting it back, and
-  // browsers close an open <select> list when that happens. So the periodic refresh of
-  // #node-body waits while a filter list is in use: from a click or key on it until a choice
-  // is made, it loses focus, or 15 s pass (the list may have been closed without a choice).
-  let selectBusyUntil = 0;
-  const inFilterSelect = (t) => t instanceof HTMLSelectElement && t.closest('#runs-filter');
-  const markSelectBusy = (e) => { if (inFilterSelect(e.target)) selectBusyUntil = Date.now() + 15000; };
-  const markSelectDone = (e) => { if (inFilterSelect(e.target)) selectBusyUntil = 0; };
-  document.addEventListener('pointerdown', markSelectBusy, true);
-  document.addEventListener('keydown', markSelectBusy, true);
-  document.addEventListener('change', markSelectDone, true);
-  document.addEventListener('focusout', markSelectDone, true);
-  document.addEventListener('htmx:beforeRequest', (e) => {
-    if (e.detail.elt.id === 'node-body' && Date.now() < selectBusyUntil) e.preventDefault();
+  // hx-preserve keeps the filter bar by taking it out of the page and putting it back into
+  // the new content, and browsers close an open <select> list when that happens – every 5 s
+  // with the periodic refresh. So swaps into #node-body leave the filter bar where it is and
+  // replace everything around it instead: its siblings, its parent's siblings and so on up
+  // to #node-body. hx-preserve stays as the fallback when the new content has no filter bar
+  // or it sits elsewhere.
+  const swapAround = (target, keep, fresh, root) => {
+    const levels = [];
+    for (let o = keep, n = fresh; o !== target; o = o.parentNode, n = n.parentNode) {
+      const op = o.parentNode;
+      const np = n.parentNode;
+      if (!op || !np || (op === target) !== (np === root)) return false;
+      if (op !== target && (op.tagName !== np.tagName || op.id !== np.id)) return false;
+      levels.push([o, n]);
+    }
+    const added = [];
+    for (const [o, n] of levels) {
+      const before = [];
+      const after = [];
+      for (let s = n.previousSibling; s; s = s.previousSibling) before.unshift(s);
+      for (let s = n.nextSibling; s; s = s.nextSibling) after.push(s);
+      while (o.previousSibling) o.previousSibling.remove();
+      while (o.nextSibling) o.nextSibling.remove();
+      o.before(...before);
+      o.after(...after);
+      added.push(...before, ...after);
+      const op = o.parentNode;
+      const np = n.parentNode;
+      if (op === target) continue;
+      for (const a of [...op.attributes]) if (!np.hasAttribute(a.name)) op.removeAttribute(a.name);
+      for (const a of np.attributes) op.setAttribute(a.name, a.value);
+    }
+    for (const el of added) if (el.nodeType === Node.ELEMENT_NODE) htmx.process(el);
+    return true;
+  };
+  document.addEventListener('htmx:beforeSwap', (e) => {
+    const target = e.detail.target;
+    if (target.id !== 'node-body' || !e.detail.shouldSwap) return;
+    const keep = target.querySelector('#runs-filter');
+    if (!keep) return;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = e.detail.serverResponse;
+    const fresh = tpl.content.getElementById('runs-filter');
+    if (!fresh || !swapAround(target, keep, fresh, tpl.content)) return;
+    e.detail.shouldSwap = false;
+    init(target);
   });
   const syncRunsUrl = () => {
     const form = runsForm();
