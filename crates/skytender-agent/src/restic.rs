@@ -718,9 +718,57 @@ pub fn create_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Creates `dir` and any missing parents like the nearest folder that exists: same owner and
+/// group, same permissions except write access for group and others and special bits (so
+/// a folder in `/tmp` isn't world-writable). For a restore destination someone picked: as
+/// root, a folder in a user's home then belongs to that user. If the owner can't be set
+/// (the agent doesn't run as root), the folders keep the agent's user.
+pub fn create_dir_like_parent(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut missing = vec![];
+    let mut existing = dir;
+    while !existing.exists() {
+        missing.push(existing);
+        existing = existing.parent().with_context(|| format!("no existing parent folder for {}", dir.display()))?;
+    }
+    let like = std::fs::metadata(existing).with_context(|| format!("reading {}", existing.display()))?;
+    let mode = like.mode() & 0o755;
+    for d in missing.into_iter().rev() {
+        match std::fs::create_dir(d) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            r => r.with_context(|| format!("creating {}", d.display()))?,
+        }
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode)).with_context(|| format!("setting permissions of {}", d.display()))?;
+        if let Err(e) = std::os::unix::fs::chown(d, Some(like.uid()), Some(like.gid())) {
+            tracing::debug!(dir = %d.display(), "keeping the agent's owner: {e}");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_destination_is_created_like_its_parent() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let dest = home.join("restore2/nested");
+        create_dir_like_parent(&dest).unwrap();
+        for p in [home.join("restore2"), dest.clone()] {
+            let m = std::fs::metadata(&p).unwrap();
+            assert_eq!(m.mode() & 0o7777, 0o755, "{}: no sticky bit, not writable for others", p.display());
+            assert_eq!(m.uid(), std::fs::metadata(&home).unwrap().uid());
+        }
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        create_dir_like_parent(&home.join("private")).unwrap();
+        assert_eq!(std::fs::metadata(home.join("private")).unwrap().mode() & 0o7777, 0o700);
+        create_dir_like_parent(&dest).unwrap(); // exists: nothing to do
+    }
 
     fn feed(lines: &[(&str, bool)]) -> (BackupOutcome, Vec<Progress>) {
         let mut out = BackupOutcome::default();

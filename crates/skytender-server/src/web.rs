@@ -742,7 +742,7 @@ fn job_view(node: &str, j: &JobRecord) -> JobView {
             }
             _ => String::new(),
         },
-        plan_key: j.plan.clone(),
+        plan_key: if j.kind == JobKind::Restore { crate::db::restore_filter_key(&j.target) } else { j.plan.clone() },
         error: j.error.clone().unwrap_or_default(),
         detail: j.detail.clone().unwrap_or_default(),
     }
@@ -1274,27 +1274,27 @@ fn runs_summary(page: usize, pages: usize, shown: usize, total: usize, hidden: u
     s
 }
 
-/// Options of the plan filter: the Node's plans, then the maintenance tasks that have runs.
+/// Options of the plan filter: the Node's plans, then the maintenance tasks and restores that
+/// have runs, labelled like the runs in the table. Restores: one option per target.
 fn filter_plans(with_runs: &[(String, String, String)], plans: &[PlanView]) -> Vec<(String, String)> {
     let mut backups: Vec<String> = plans.iter().map(|p| p.name.clone()).collect();
     let mut tasks = vec![];
     for (key, kind, target) in with_runs {
-        let label = match kind.as_str() {
+        let key = match kind.as_str() {
             "backup" => {
                 backups.push(key.clone());
                 continue;
             }
-            "restore" => "Restore".to_string(),
-            k => {
-                let k = [JobKind::Prune, JobKind::Check, JobKind::Verify].into_iter().find(|j| j.as_str() == k);
-                format!("{} · {target}", k.map(|k| k.label()).unwrap_or(kind))
-            }
+            "restore" => crate::db::restore_filter_key(target),
+            _ => key.clone(),
         };
-        tasks.push((key.clone(), label));
+        let label = format!("{} · {target}", kind.parse::<JobKind>().map(|k| k.label()).unwrap_or(kind));
+        tasks.push((key, label));
     }
     backups.sort();
     backups.dedup();
     tasks.sort_by(|a, b| a.1.cmp(&b.1));
+    tasks.dedup();
     backups.into_iter().map(|b| (b.clone(), b)).chain(tasks).collect()
 }
 
@@ -2511,12 +2511,15 @@ mod runs_tests {
             ("home".to_string(), "backup".to_string(), "pcloud".to_string()),
             ("old-plan".to_string(), "backup".to_string(), "pcloud".to_string()),
             ("prune:kdrive".to_string(), "prune".to_string(), "kdrive".to_string()),
-            ("restore".to_string(), "restore".to_string(), "kdrive".to_string()),
+            ("restore:1".to_string(), "restore".to_string(), "kdrive".to_string()),
+            ("restore:2".to_string(), "restore".to_string(), "kdrive".to_string()),
+            ("restore:3".to_string(), "restore".to_string(), "pcloud".to_string()),
         ];
         let opts = filter_plans(&with_runs, &[]);
         let labels: Vec<&str> = opts.iter().map(|o| o.1.as_str()).collect();
-        assert_eq!(labels, ["home", "old-plan", "Check · pcloud", "Prune · kdrive", "Restore"]);
+        assert_eq!(labels, ["home", "old-plan", "Check · pcloud", "Prune · kdrive", "Restore · kdrive", "Restore · pcloud"]);
         assert_eq!(opts[3].0, "prune:kdrive");
+        assert_eq!(opts[4].0, "restore@kdrive");
     }
 
     #[test]
