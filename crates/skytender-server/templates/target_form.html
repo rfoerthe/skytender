@@ -8,6 +8,7 @@
   <label>Name <input name="name" value="{{ f.name }}" required pattern="[^/ ]+" placeholder="pcloud"></label>
   <label>rclone remote (without colon) <input name="remote" value="{{ f.remote }}" required placeholder="pcloud"></label>
   <label>Base path in the remote <input name="base_path" value="{{ f.base_path }}" required placeholder="restic"></label>
+  {% let repo = f.repo_url() %}<p id="repo-url" class="repo-url" data-repo-url aria-live="polite"{% if repo.is_none() %} hidden{% endif %}>Restic repository: <code>{% if let Some(r) = repo %}{{ r }}{% endif %}</code></p>
   <p class="muted">Each node gets its repo at <code>&lt;remote&gt;:&lt;base path&gt;/&lt;node ID&gt;</code>, e.g. <code>pcloud:restic/9f3c2a71-…</code>. Don't put the node name in the base path.</p>
   <label>Parallel rclone connections <input type="number" name="connections" min="1" max="64" value="{{ f.connections }}"></label>
   <p class="muted">Phase 0: 16 connections were fastest for pCloud, Internxt and kDrive. Small VMs are better off with 4–8.</p>

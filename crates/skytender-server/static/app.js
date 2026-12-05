@@ -158,6 +158,21 @@
     }, 200));
   });
 
+  // ---------------------------------------------------------------- Repo URL preview
+  // The target form's <p data-repo-url> shows the restic repository a node gets
+  // (rclone:<remote>:<base path>/<node ID>) once name, remote and base path are all filled
+  // in. Same normalization as TargetForm::repo_url on the server.
+  document.addEventListener('input', (e) => {
+    const form = e.target.form;
+    const out = form && form.querySelector('[data-repo-url]');
+    if (!out || !['name', 'remote', 'base_path'].includes(e.target.name)) return;
+    const v = (n) => (form.elements[n]?.value || '').trim();
+    const remote = v('remote').replace(/:+$/, '');
+    const base = v('base_path').replace(/\/+$/, '');
+    out.hidden = !(v('name') && remote && base);
+    if (!out.hidden) out.querySelector('code').textContent = `rclone:${remote}:${base}/<node ID>`;
+  });
+
   // ---------------------------------------------------------------- Run filter
   // "Recent runs" keeps its view state in form#runs-filter (the 5 s refresh leaves it alone,
   // see below) plus #runs-page. Links with data-runs-set="plan=x&status=ok" change the

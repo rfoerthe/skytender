@@ -1811,6 +1811,20 @@ impl TargetForm {
     }
 }
 
+impl TargetForm {
+    /// The restic repository a node gets on this target, with a placeholder for the node ID –
+    /// normalized like [`save_target`] and [`Target::repository`] do. `None` until name, remote
+    /// and base path are all filled in. app.js keeps it current while the user types.
+    fn repo_url(&self) -> Option<String> {
+        let remote = self.remote.trim().trim_end_matches(':');
+        let base = self.base_path.trim().trim_end_matches('/');
+        if self.name.trim().is_empty() || remote.is_empty() || base.is_empty() {
+            return None;
+        }
+        Some(format!("rclone:{remote}:{base}/<node ID>"))
+    }
+}
+
 fn target_users(st: &State, name: &str) -> WebResult<Vec<String>> {
     let names: HashMap<String, String> =
         st.db.nodes()?.into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
@@ -2513,6 +2527,30 @@ mod tests {
             addr: "192.0.2.2".into(),
             seen: When::default(),
             fleet: "00f382f1aba50257".into(),
+        }
+    }
+
+    #[test]
+    fn target_form_previews_repo_url_once_filled_in() {
+        let form = |name: &str, remote: &str, base: &str| TargetForm {
+            name: name.into(),
+            remote: remote.into(),
+            base_path: base.into(),
+            connections: 16,
+            ..Default::default()
+        };
+        let render =
+            |f| TargetFormTpl { nav: "targets", original: String::new(), err: String::new(), f }.render().unwrap();
+
+        let f = form("internxt", " internxt: ", "backups/");
+        assert_eq!(f.repo_url().as_deref(), Some("rclone:internxt:backups/<node ID>"));
+        let html = render(f);
+        assert!(html.contains("<code>rclone:internxt:backups/&#60;node ID&#62;</code>"), "{html}");
+        assert!(!html.contains(r#"data-repo-url aria-live="polite" hidden"#));
+
+        for f in [form("", "internxt", "backups"), form("x", "", "backups"), form("x", "internxt", " ")] {
+            assert_eq!(f.repo_url(), None);
+            assert!(render(f).contains(r#"data-repo-url aria-live="polite" hidden"#));
         }
     }
 
