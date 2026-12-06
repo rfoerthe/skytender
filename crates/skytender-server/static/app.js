@@ -239,6 +239,17 @@
     }, 200));
   });
 
+  // ---------------------------------------------------------------- Select details
+  // <select data-select-detail aria-describedby="ID">: of the elements [data-option] inside
+  // ID, only the one for the selected option is shown (the plan form's source paths and
+  // target repository).
+  document.addEventListener('change', (e) => {
+    const sel = e.target;
+    if (!(sel instanceof HTMLSelectElement) || !sel.hasAttribute('data-select-detail')) return;
+    const box = document.getElementById(sel.getAttribute('aria-describedby'));
+    box?.querySelectorAll('[data-option]').forEach((el) => { el.hidden = el.dataset.option !== sel.value; });
+  });
+
   // ---------------------------------------------------------------- Repo URL preview
   // The target form's <p data-repo-url> shows the restic repository a node gets
   // (rclone:<remote>:<base path>/<node ID>) once name, remote and base path are all filled

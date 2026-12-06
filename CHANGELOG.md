@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Plan form shows what source and target stand for:** under the Source dropdown the form lists the selected source's paths (and how many exclude patterns it has), under the Target dropdown the full restic repository this node gets on that target, e.g. `rclone:internxt:restic/<node ID>`. Both follow the selection as it changes.
+
 ## [0.9.0] - 2026-12-06
 
 ### Summary

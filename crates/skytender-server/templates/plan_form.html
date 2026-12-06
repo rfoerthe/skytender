@@ -9,8 +9,10 @@
 <form method="post" class="form" action="/nodes/{{ node_id }}/plans/{% if original.is_empty() %}new{% else %}{{ original }}{% endif %}">
   <fieldset><legend>What → Where</legend>
     <label>Name <input name="name" value="{{ f.name }}" required pattern="[^/ ]+" placeholder="home-pcloud"></label>
-    <label>Source <select name="source">{% for s in sources %}<option {% if s.as_str() == f.source.as_str() %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
-    <label>Target <select name="target">{% for t in targets %}<option {% if t.as_str() == f.target.as_str() %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+    <label>Source <select name="source" data-select-detail aria-describedby="source-paths">{% for s in sources %}<option {% if s.name == selected_source %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select>
+      <span id="source-paths" class="select-detail" aria-live="polite">{% for s in sources %}<span data-option="{{ s.name }}" {% if s.name != selected_source %}hidden{% endif %}>{% for p in s.paths %}<code>{{ p }}</code>{% endfor %}{% if s.paths.is_empty() %}no paths{% endif %}{% if !s.excludes.is_empty() %} <span class="excl">· {{ s.excludes.len() }} exclude{% if s.excludes.len() != 1 %}s{% endif %}</span>{% endif %}</span>{% endfor %}</span></label>
+    <label>Target <select name="target" data-select-detail aria-describedby="target-repo">{% for (name, _) in targets %}<option {% if name.as_str() == selected_target.as_str() %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <span id="target-repo" class="select-detail" aria-live="polite">{% for (name, url) in targets %}<span data-option="{{ name }}" {% if name.as_str() != selected_target.as_str() %}hidden{% endif %}>Repository <code>{{ url }}</code></span>{% endfor %}</span></label>
     <label class="check"><input type="checkbox" name="enabled" {% if f.enabled.is_some() %}checked{% endif %}> enabled</label>
   </fieldset>
   <fieldset><legend>When</legend>

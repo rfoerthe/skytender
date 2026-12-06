@@ -336,6 +336,12 @@ textarea { font: 12.5px/1.5 var(--mono); }
 .cron-hint.ok::before { content: "→ "; color: var(--muted); }
 .cron-hint.err { color: var(--err-ink); }
 .task .when .cron-hint { margin-top: 0; }
+/* Details of the option picked in a select, e.g. the plan form's source paths and target
+   repository (app.js shows the one matching the select) */
+.select-detail { display: block; margin-top: 6px; font-size: 12.5px; font-weight: 450; color: var(--muted); }
+.select-detail > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.select-detail > span[hidden] { display: none; }
+.select-detail code { overflow-wrap: anywhere; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 1px 6px; }
 fieldset { border: 1px solid var(--line); border-radius: var(--r); padding: var(--s3) var(--s4) var(--s4); display: flex; flex-direction: column; gap: var(--s3); background: var(--card); }
 legend { font-weight: 620; padding: 0 6px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s3); align-items: end; margin-bottom: var(--s3); }

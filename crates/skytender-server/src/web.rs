@@ -1025,8 +1025,14 @@ struct PlanFormTpl {
     node_name: String,
     original: String,
     err: String,
-    sources: Vec<String>,
-    targets: Vec<String>,
+    /// The node's sources; the form lists each one's paths under the select.
+    sources: Vec<Source>,
+    /// The source the select starts on (the plan's, else the first one).
+    selected_source: String,
+    /// Target name and the restic repository URL this node gets on it.
+    targets: Vec<(String, String)>,
+    /// The target the select starts on (the plan's, else the first one).
+    selected_target: String,
     f: PlanForm,
 }
 
@@ -1781,14 +1787,27 @@ impl PlanForm {
 }
 
 fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -> WebResult<PlanFormTpl> {
+    let sources = st.db.sources(&n.id)?;
+    let selected_source =
+        sources.iter().find(|s| s.name == f.source).or(sources.first()).map(|s| s.name.clone()).unwrap_or_default();
+    let targets: Vec<(String, String)> =
+        st.db.targets()?.into_iter().map(|t| (t.name.clone(), t.repository(&n.id))).collect();
+    let selected_target = targets
+        .iter()
+        .find(|(name, _)| *name == f.target)
+        .or(targets.first())
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default();
     Ok(PlanFormTpl {
         nav: "dashboard",
         node_id: n.id.clone(),
         node_name: n.display_name().to_string(),
         original: original.to_string(),
         err,
-        sources: st.db.sources(&n.id)?.into_iter().map(|s| s.name).collect(),
-        targets: st.db.targets()?.into_iter().map(|t| t.name).collect(),
+        sources,
+        selected_source,
+        targets,
+        selected_target,
         f,
     })
 }
