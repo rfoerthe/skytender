@@ -509,6 +509,20 @@
   });
   addEventListener('pageshow', (e) => { if (e.persisted) stopLoading(); });
 
+  // ---------------------------------------------------------------- Hold refresh while editing
+  // A periodic refresh (hx-trigger="every …") of an element with data-hold-while-editing
+  // replaces its content, which would wipe a text field the user is filling in (the pairing
+  // code under "Awaiting approval" on the dashboard): the empty, required field then blocks
+  // the submit without any visible error. So the refresh is skipped while a text field inside
+  // has focus or holds text, and resumes once it is empty and left.
+  const EDITABLE = 'input:not([type]), input[type=text], input[type=search], input[type=password], textarea';
+  const editing = (root) => [...root.querySelectorAll(EDITABLE)]
+    .some((el) => el === document.activeElement || el.value.trim() !== '');
+  document.addEventListener('htmx:beforeRequest', (e) => {
+    const elt = e.detail.elt;
+    if (elt?.hasAttribute?.('data-hold-while-editing') && editing(elt)) e.preventDefault();
+  });
+
   // ---------------------------------------------------------------- Wiring
   const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); syncRunsUrl(); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));
