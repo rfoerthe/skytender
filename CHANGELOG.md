@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Dashboard: pairing a node under “Awaiting approval” could silently do nothing. The
+  dashboard refreshes every 10 s and wiped a pairing code being typed, and the empty field
+  then blocked “Pair” without a visible error. The refresh now waits while a text field on
+  the dashboard has focus or holds text.
+
 ## [1.0.0] - 2026-12-06
 
 ### Summary

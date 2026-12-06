@@ -3,7 +3,8 @@
 {% block content %}
 <div class="ph"><div><h1>Dashboard</h1><p class="muted">Backup state of all nodes in this fleet</p></div></div>
 {% include "flash.html" %}
-<div hx-get="/p/dashboard" hx-trigger="every 10s" hx-swap="innerHTML">
+{#- data-hold-while-editing: app.js skips the refresh while a pairing code is being typed #}
+<div hx-get="/p/dashboard" hx-trigger="every 10s" hx-swap="innerHTML" data-hold-while-editing>
 {{ body|safe }}
 </div>
 {% endblock %}
