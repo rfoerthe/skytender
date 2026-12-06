@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installer layout for the Skytender .pkg (productbuild, see build-pkg.sh). build-pkg.sh fills
+     in the version and the component package's file name (the at-sign placeholders below). -->
+<installer-gui-script minSpecVersion="2">
+    <title>Skytender</title>
+    <background file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <choices-outline>
+        <line choice="de.skytender.pkg"/>
+    </choices-outline>
+    <choice id="de.skytender.pkg" visible="false" title="Skytender">
+        <pkg-ref id="de.skytender.pkg"/>
+    </choice>
+    <pkg-ref id="de.skytender.pkg" version="@VERSION@" onConclusion="none">@COMPONENT@</pkg-ref>
+</installer-gui-script>

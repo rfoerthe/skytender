@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 - **New logo:** Skytender has a mark of its own, three stacked rounded bars that form a cloud and stand for snapshots over time. It replaces the cloud icon in the sidebar, on the login and error pages, and is the web UI's favicon (browser tab and bookmarks). The SVG files and the construction rules are in `docs/branding/`.
+- **macOS installer shows the logo and the next steps:** the `.pkg` opens with the Skytender mark in the Installer window, a welcome page that says what gets installed, and a closing page with the steps after a first installation (Full Disk Access, pairing code, rclone configuration for root). Installing with `sudo installer -pkg` works as before.
 - **Plan form shows what source and target stand for:** under the Source dropdown the form lists the selected source's paths (and how many exclude patterns it has), under the Target dropdown the full restic repository this node gets on that target, e.g. `rclone:internxt:restic/<node ID>`. Both follow the selection as it changes.
 
 ## [0.9.0] - 2026-12-06

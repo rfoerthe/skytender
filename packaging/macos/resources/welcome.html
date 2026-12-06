@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+:root { color-scheme: light dark; }
+body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; }
+h1 { font-size: 17px; font-weight: 600; margin: 0 0 8px; }
+p { margin: 0 0 10px; }
+ul, ol { margin: 0 0 10px; padding-left: 20px; }
+li { margin-bottom: 4px; }
+code { font: 12px ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<h1>Skytender</h1>
+<p>Centrally managed restic backups for macOS and Linux on your LAN. The agent backs up this Mac
+to the cloud on its own; the Skytender server schedules and monitors it.</p>
+<p>This package installs:</p>
+<ul>
+<li>the <code>skytender</code> command in <code>/usr/local/bin</code>,</li>
+<li>the agent, which runs as root (<code>de.skytender.agent</code>). It is set up and started right away,</li>
+<li>the server's launchd job in <code>/usr/local/share/skytender/</code>. It stays off unless you
+copy it to <code>/Library/LaunchDaemons</code> on the Mac that runs the server.</li>
+</ul>
+<p>The agent needs restic and rclone: <code>brew install restic rclone</code>.</p>
+<p>Installing over an older version keeps the configuration, the pairing and the repo passwords.</p>
+</body>
+</html>
