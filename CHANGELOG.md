@@ -6,10 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-06
+
+### Summary
+Targets are easier to set up and to read: the target form picks the rclone remote from a
+dropdown and previews the restic repository each node gets, and the targets page shows that
+repository and its maintenance schedules in plain English. The node page hands out a
+ready-made `restic ls` command per plan for working with a repo by hand. Backups no longer
+stay broken when a crash left restic's local cache damaged. That fix is in the agent, so
+update the agents as well as the server; agents and servers of 0.8.0 and 0.9.0 keep working
+together.
+
 ### Added
 - **restic command per plan:** a new button (terminal icon) in the node page's plan table opens a dialog with a ready-made `restic ls` of the plan's newest snapshot (picked by its `plan:<name>` tag), with the repository URL, the agent's rclone config and the repo password, to run on the node as root. The password is masked until "Show password" is ticked; "Copy" always copies the full command. The command starts with a space so it stays out of the shell history, and it clears `RESTIC_PASSWORD_FILE` and `RESTIC_PASSWORD_COMMAND`, which restic would otherwise prefer to the password in the command (e.g. in a root shell set up for another repo). The server fetches it only on click and never caches it, and logs each time a command is handed out. If the server has no secrets from the node yet or the repo hasn't been created, the dialog says so.
 
 ### Changed
+- **Target form: the rclone remote is a dropdown:** instead of typing the remote name (without colon), pick it from a list: "local (directory on the node)" first, then the remotes of the central rclone.conf with their type. A target's existing remote that is in neither list stays selectable, so saving doesn't change it. Without an uploaded rclone.conf the form points to the Targets page. For local, the base path must be an absolute directory (placeholder `/srv/backup`).
+- **Target form previews the restic repository:** once name, remote and base path are filled in, the form shows the repository a node gets on this target, e.g. `rclone:internxt:backups/<node ID>`, and keeps it current while you type.
+- **Targets page shows the restic repository** a node gets on each target (e.g. `rclone:internxt:backups/<node ID>`) in one column, instead of separate "rclone remote" and "Base path" columns. The remotes of the central rclone.conf are listed without a trailing colon.
 - **Targets page shows maintenance schedules in plain English** ("Clean up Sundays at 05:00", "Data 5% monthly on the 1st at 07:00"), like the node page; the cron expression appears on hover. Expressions that can't be put into words are still shown as cron.
 
 ### Fixed
@@ -256,7 +270,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/rfoerthe/skytender/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rfoerthe/skytender/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rfoerthe/skytender/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/rfoerthe/skytender/compare/v0.5.0...v0.6.0

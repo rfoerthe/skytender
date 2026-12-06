@@ -39,16 +39,16 @@ sudo systemctl enable --now skytender-server
 
 1. Open the **web UI** at `https://<server>:8443` and log in. To get rid of the certificate warning, download `/ca.pem` and mark it as trusted in the browser or keychain.
 2. Enter the SMTP details under **Settings → SMTP** and send a test email. The SMTP server must be reachable from all nodes, because in an emergency the agents send email themselves.
-3. Create the **targets**:
+3. **Upload the rclone configuration:** Targets → rclone configuration → upload your own `rclone.conf` (path: `rclone config file`). The server distributes it to all nodes, where it's stored as `/var/lib/skytender/rclone.conf` or `/Library/Application Support/skytender/state/rclone.conf` (0600). Without an upload, the local configuration still applies (`sudo rclone config` or `/etc/skytender/rclone.conf`). The server renews **kDrive** tokens (and those of other OAuth remotes with refresh tokens) itself and only hands the nodes the currently valid access token – no `rclone config reconnect` per node. So that the server doesn't compete with your own machine for the same token, get a separate one for it: run `rclone authorize "kdrive"` and paste the output under Targets → rclone configuration → "Insert a new token". The server needs rclone and internet access for this.
+4. Create the **targets** (Targets → Add target); the remote dropdown lists the remotes of the uploaded `rclone.conf`:
 
-   | Name | rclone remote | Base path | Connections |
+   | Name | Remote | Base path | Parallel rclone connections |
    |---|---|---|---|
    | pcloud | pcloud | restic | 16 |
    | internxt | internxt | restic | 16 |
    | kdrive | kdrive | restic | 16 |
 
-   The maintenance times (Sun 05:00 cleanup, Wed 06:00 check, 1st of the month data check) can stay as they are.
-4. **Upload the rclone configuration:** Targets → rclone configuration → upload your own `rclone.conf` (path: `rclone config file`). The server distributes it to all nodes, where it's stored as `/var/lib/skytender/rclone.conf` or `/Library/Application Support/skytender/state/rclone.conf` (0600). Without an upload, the local configuration still applies (`sudo rclone config` or `/etc/skytender/rclone.conf`). The server renews **kDrive** tokens (and those of other OAuth remotes with refresh tokens) itself and only hands the nodes the currently valid access token – no `rclone config reconnect` per node. So that the server doesn't compete with your own machine for the same token, get a separate one for it: run `rclone authorize "kdrive"` and paste the output under Targets → rclone configuration → "Insert a new token". The server needs rclone and internet access for this.
+   The form shows the repository each node gets, e.g. `rclone:pcloud:restic/<node ID>`. The maintenance times (Sun 05:00 cleanup, Wed 06:00 check, 1st of the month data check) can stay as they are.
 5. **Pair the server's own agent** (Dashboard → "Awaiting approval" → code), then create a source and plans, e.g.:
    - Source `system`: `/etc`, `/root`, `/home`, `/srv`, "one file system"
    - `system-pcloud` cron `0 1 * * *`, `system-internxt` cron `0 3 * * *`, `system-kdrive` cron `0 4 * * 0`
