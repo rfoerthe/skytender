@@ -54,7 +54,7 @@ is down or the laptop is on the road.
   - **Opportunistic** ("at least every 24 h, between 08:00 and 23:00") for laptops.
 - Laptop conditions: AC power only, minimum battery level, delay after wake. While a backup runs on AC power, the agent keeps the Mac awake.
 - Bandwidth rules per Plan and time of day, one restic run per repo, failed runs are retried.
-- The agent creates repos itself on the first run, including a random password (file mode 0600). It cleans up stale locks.
+- The agent creates repos itself on the first run, including a random password (file mode 0600). It cleans up stale locks and removes a local restic cache left broken by a crash (restic rebuilds it from the repo).
 - Job history with amount of data uploaded, throughput in Mbit/s and retries. This lets you spot unreliable cloud Targets.
 - Can also run entirely without a server (Targets, Sources and Plans in `agent.toml`).
 
@@ -62,13 +62,16 @@ is down or the laptop is on the road.
 
 - **Overview:** key figures (Nodes online, healthy Plans, data uploaded in the last 24 h, oldest last success), alerts, and all Nodes with reachability, Plan summary, a strip of their last 14 runs and running backups with progress.
 - **Node page:**
-  - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left")
+  - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left"); schedules read as plain English ("daily at 04:00", "every 4 days"), with the cron expression on hover
   - "Back up now"
-  - Maintenance with Snapshot browser
+  - A ready-made `restic ls` command per plan (repository, rclone config and password, password masked until asked for) to work with the repo by hand on the Node
+  - Maintenance & Snapshots (collapsible) with the Snapshot browser; loading a Snapshot shows a progress card with a Cancel button
   - Recent runs with filters (problems/OK, plan, trigger, period), a search for run number, snapshot ID or error text, and paging. Successful backups that found no changes are hidden unless asked for, a hint points to runs with problems in the last 7 days, and a click on a plan name filters by it, a click on a snapshot ID opens it. The filter is part of the address, so it survives a reload and can be bookmarked
-  - Error messages expandable via an arrow, and events (collapsed)
+  - Error messages expandable via an arrow
+  - Events in a column of their own (next to plans and runs on wide screens, collapsible), without run starts and ends unless asked for, with "Load older"
   - Run history is cleaned up after a configurable time (Settings, default 180 days); failed runs and each plan's newest run are kept
-- **Forms** for Targets, Sources and Plans. Invalid input such as a malformed cron expression never reaches the Node.
+- **Targets page:** the restic repository each Node gets on a Target (e.g. `rclone:internxt:restic/<node ID>`) and the maintenance schedules in plain English.
+- **Forms** for Targets, Sources and Plans. Cron fields explain themselves while you type, and the Target form picks the rclone remote from a dropdown and previews the repository. Invalid input such as a malformed cron expression never reaches the Node.
 - **Central rclone.conf:** upload it under "Targets" (file or text) and view it with tokens and passwords hidden. The server stores it encrypted and distributes it to all Nodes; the page shows which remotes the Targets use and which Node has the current version. For OAuth tokens with a refresh token (kDrive), the server renews them itself and distributes only the valid access token – all Nodes share one token without locking each other out.
 - **Existing configuration is preserved:** When pairing, the server adopts the Plans already configured locally on an agent.
 - **Look and feel:** light and dark theme (switch in the sidebar; without a choice it follows the system), relative times with the exact time on hover, confirmation dialogs that say what happens to the data, and toasts for results.
@@ -94,7 +97,7 @@ is down or the laptop is on the road.
 
 <p align="center"><img src="docs/screenshots/restore.png" alt="Snapshot browser: select files and folders and choose where to restore them" width="760"></p>
 
-By default, Restore writes to a new folder under `/var/tmp/skytender-restore`, so nothing gets overwritten. Alternatively you can restore to a directory of your choice or to the original location. For existing files there are four modes: never, if newer, if changed, always overwrite.
+By default, Restore writes to a new folder under `/var/tmp/skytender-restore`, so nothing gets overwritten. Alternatively you can restore to a directory of your choice (a new folder gets the owner and permissions of the folder it is in) or to the original location. For existing files there are four modes: never, if newer, if changed, always overwrite.
 
 ### Migration, standby and emergency kit
 
@@ -118,10 +121,14 @@ All of this lives on the **Settings** page: the server's role (with "Promote" on
 |---|---|
 | Backup failed | 2 failures in a row |
 | Backup overdue | last success older than 1.5 × the cron interval, or 3 × "at least every …" |
+| Clean-up failed | 2 failures in a row |
 | Check failed | immediately, with restic's repair hint |
 | rclone remote missing | the remote of a Target in use is not set up on the Node (neither centrally nor locally) |
+| rclone token not renewed | the server can't renew the OAuth token of a remote in the central rclone.conf |
+| Configuration rejected | a Node refuses the configuration the server pushes |
 | Node unreachable | for more than 168 h (configurable) |
 | Active server down | from the standby, after 15 min |
+| Server demoted | a returning old server finds a newer epoch at the agents and stays read-only |
 | Certificate expiring | when automatic renewal doesn't work |
 | restic too old | version below 0.17 |
 
@@ -133,7 +140,7 @@ Alerts close themselves as soon as the problem is fixed, and report that by emai
 ┌──────────────────────────── LAN (one subnet) ──────────────────────────────┐
 │  Linux server                           VM                                 │
 │  ┌──────────────────────┐   Replic.     ┌──────────────────────┐           │
-│  │ skytender server       │──────────────▶│ skytender server       │           │
+│  │ skytender server     │──────────────▶│ skytender server     │           │
 │  │ active, epoch N      │   (mTLS)      │ standby              │           │
 │  │ Web UI · API · SQLite│               │ read-only · monitor  │           │
 │  └──────────┬───────────┘               └──────────┬───────────┘           │
@@ -153,7 +160,7 @@ Alerts close themselves as soon as the problem is fixed, and report that by emai
 - **Agents are autonomous.** The server is only the control center; it collects status and events and pushes configuration out.
 - **Trust comes from a dedicated fleet CA**, not from a particular server. The agents accept any server holding a certificate from this CA. That's why migration and standby work without pairing again.
 - **Configuration is versioned** (revision) and bound to an epoch. Agents only accept newer configuration from the highest epoch they know.
-- **Standard repos:** Each Node has its own restic repo per Target (`<remote>:restic/<node-id>`). In an emergency, you can restore entirely without Skytender.
+- **Standard repos:** Each Node has its own restic repo per Target (`rclone:<remote>:<base path>/<node-id>`, base path `restic` by default). In an emergency, you can restore entirely without Skytender.
 
 Background is in [PLAN.md](PLAN.md); the results of the individual phases are in [docs/](docs/).
 
@@ -171,10 +178,12 @@ Background is in [PLAN.md](PLAN.md); the results of the individual phases are in
 
 ### Building packages
 
+On a Mac, `./build-all.sh` builds all packages at once; individually:
+
 | Target | Command | Result |
 |---|---|---|
 | Debian/Ubuntu | `packaging/debian/build-local.sh [amd64\|arm64]` (Linux or macOS; both if omitted) or `packaging/debian/build-lima.sh` (both, in Lima) | `dist/skytender_<ver>-1_<arch>.deb` |
-| Arch/EndeavourOS | `packaging/arch/build.sh` | `dist/skytender-<ver>-1-x86_64.pkg.tar.zst` |
+| Arch/EndeavourOS | `packaging/arch/build.sh` (on Arch) or `packaging/arch/build-lima.sh` (x86_64 and aarch64, in Lima) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
 | macOS | `packaging/macos/build-pkg.sh` (with a Developer ID: see [packaging/README.md](packaging/README.md)) | `dist/skytender-<ver>.pkg` |
 
 ### Installing the agent
@@ -206,19 +215,21 @@ standby, a staggered initial backup for large laptops, the emergency kit and upd
 ## Command line
 
 ```text
-skytender agent init [--name N]          set up the agent (Node ID, agent.toml)
+skytender agent init [--name N] [--force]
+                                       set up the agent (Node ID, agent.toml)
 skytender agent run                      run the agent in the foreground (launchd/systemd)
 skytender agent check                    check configuration, restic/rclone, repos, next runs
 skytender agent status [--json]          running jobs, Plans, power, blockers
 skytender agent run-now <plan>… [--all] [--wait]
                                        back up now; also prune:<target>, check:<target>, verify:<target>
-skytender agent jobs [-n 20] [--plan P]  history with upload and throughput
+skytender agent jobs [-n 20] [--plan P] [--json]
+                                       history with upload and throughput
 skytender agent snapshots <target>       Snapshots of a Target
 skytender agent ls <target> <snapshot> [path]
                                        one directory level of a Snapshot
 skytender agent restore <target> <snapshot> <path>… [--to DIR] [--overwrite never|if-newer|if-changed|always]
 skytender agent pairing-code | unpair    pair / remove pairing
-skytender agent events [--since N] | reload
+skytender agent events [--since N] [-n 100] | reload
 
 skytender server init [--name N]         new fleet: CA, certificates, database, admin password
 skytender server run [--listen …] [--api-listen …]
@@ -252,7 +263,7 @@ Agent (Linux: /etc/skytender, /var/lib/skytender · macOS: /Library/Application 
     ├── identity/            key, certificate, fleet CA, pairing code
     └── restic-cache/
 
-Server (/var/lib/skytender-server, user skytender)
+Server (Linux: /var/lib/skytender-server, user skytender · macOS: /Library/Application Support/skytender-server)
 ├── fleet/                   CA key, certificates, vault key (0600)
 ├── server.db                Nodes, Targets, Sources, Plans, history, alerts, encrypted secrets
 └── role.json                active · standby · demoted
