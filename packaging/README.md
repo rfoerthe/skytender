@@ -140,9 +140,9 @@ If the active server fails: standby UI → Settings → **Promote**. If the old 
 
 ## Requirements on every node
 
-**restic ≥ 0.17** and **rclone** (with the remotes of the targets in use, configured for the root user or as `rclone.conf` next to `agent.toml`).
+**restic ≥ 0.17** and **rclone** with the remotes of the targets in use: easiest is the central rclone.conf uploaded under Targets in the web UI, which the server distributes to every node; otherwise configured for the root user or as `rclone.conf` next to `agent.toml`.
 - Debian 12 and Ubuntu 24.04 ship versions that are too old; where to get newer ones is in [docs/ROLLOUT.md](../docs/ROLLOUT.md).
-- kDrive: a separate token per node (`rclone config reconnect kdrive:`).
+- kDrive (and other OAuth remotes with a refresh token): with the central rclone.conf the server renews the token and hands the nodes only the valid access token. Only a node with its own local rclone configuration needs its own token (`rclone config reconnect kdrive:`).
 
 ## Usage
 
@@ -151,7 +151,7 @@ If the active server fails: standby UI → Settings → **Promote**. If the old 
 | `skytender agent check` | check configuration, restic/rclone (minimum version), repos and next scheduled runs |
 | `skytender agent status` | running jobs with progress, plan status, power, blockers |
 | `skytender agent run-now <plan> [--wait]` / `--all` | back up now (ignores laptop conditions) |
-| `skytender agent jobs [-n 20] [--plan p]` | history with upload throughput and retries |
+| `skytender agent jobs [-n 20] [--plan p] [--json]` | history with upload throughput and retries |
 | `skytender agent snapshots <target>` / `ls <target> <snapshot> [path]` | snapshots and their contents |
 | `skytender agent restore <target> <snapshot> <path>… [--to DIR] [--overwrite never]` | restore (default: new directory under `/var/tmp/skytender-restore`) |
 | `skytender agent run-now prune:<target>` / `check:` / `verify:` | manual maintenance |
