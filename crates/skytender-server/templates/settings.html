@@ -43,13 +43,13 @@
   <h3>Using it on the other machine</h3>
   <table class="kv">
     <tr><th>Move</th><td>The new machine replaces this server.<br>
-      <code>skytender server import-bundle &lt;file&gt;</code><br>
+      <code>sudo skytender server setup --import &lt;file&gt;</code><br>
       <span class="muted">Then start the new server. The agents follow it automatically (epoch + 1); this server demotes itself and can be shut down.</span></td></tr>
     <tr><th>Standby</th><td>A spare server continuously mirrors the database and takes over if this one fails.<br>
-      <code>skytender server import-bundle &lt;file&gt; --standby {{ host }}:8444</code><br>
+      <code>sudo skytender server setup --import &lt;file&gt; --standby {{ host }}:8444</code><br>
       <span class="muted">If this server fails: trigger "Promote" under Settings on the standby.</span></td></tr>
   </table>
-  <p class="muted">The import needs an empty data directory. On Linux, run it as the server user: <code>sudo -u skytender skytender server import-bundle …</code></p>
+  <p class="muted">Install the Skytender package on the other machine first. <code>setup</code> imports into a new, empty data directory, hands it to the server's system user and starts the service (Linux and macOS).</p>
 
   <form method="post" action="/settings/bundle" class="form">
     <fieldset>

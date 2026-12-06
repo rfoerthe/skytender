@@ -75,6 +75,7 @@ SKIPPED=()
 describe() {
     case "$1/$2" in
         macos/universal) echo "macOS (Universal: Apple Silicon and Intel)" ;;
+        macos/uninstall) echo "macOS uninstaller (agent, server or both)" ;;
         arch/x86_64)     echo "Arch Linux/EndeavourOS (x86_64)" ;;
         arch/aarch64)    echo "Arch Linux ARM (aarch64)" ;;
         debian/amd64)    echo "Debian/Ubuntu (x86_64, static binary)" ;;
@@ -86,7 +87,9 @@ for f in $DIST/${NAME}[-_]*(N.om); do
     n="${f:t}"
     [[ "$n" == *.sha256 ]] && continue
     ver="" rev="" plat="" arch=""
-    if [[ "$n" =~ "^$NAME-(.+)\.pkg$" ]]; then
+    if [[ "$n" =~ "^$NAME-uninstall-(.+)\.pkg$" ]]; then
+        ver="$match[1]" plat=macos arch=uninstall
+    elif [[ "$n" =~ "^$NAME-(.+)\.pkg$" ]]; then
         ver="$match[1]" plat=macos arch=universal
     elif [[ "$n" =~ "^$NAME-(.+)-([0-9][0-9.]*)-(x86_64|aarch64)\.pkg\.tar\.zst$" ]]; then
         ver="$match[1]" rev="$match[2]" plat=arch arch="$match[3]"
@@ -198,7 +201,7 @@ check_sha() {   # $1 package
     [[ "$sha" =~ ^[0-9a-f]{64}$ && "${line##* }" == "$n" ]] || die "$n.sha256 doesn't contain a SHA-256 for $n."
     ( cd "${f:h}" && shasum -a 256 -c "$n.sha256" >/dev/null ) || die "$n doesn't match $n.sha256."
 }
-check_macos() {   # $1 package
+check_macos() {   # $1 package, $2 universal (installer) or uninstall
     local f="$1" n="${1:t}" sig spctl d="$WORK/pkg" bin pv
     sig="$(pkgutil --check-signature "$f" 2>&1 || true)"
     [[ "$sig" == *"Developer ID Installer"* ]] || die "$n isn't signed with a Developer ID Installer certificate."
@@ -209,9 +212,17 @@ check_macos() {   # $1 package
     MAC_SIGNER="$(sed -n 's/^origin=//p' <<< "$spctl")"
     rm -rf "$d"
     pkgutil --expand-full "$f" "$d" >/dev/null || die "Can't expand $n."
-    pv="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$d/PackageInfo" | head -n1)"
+    if [[ "$2" == uninstall ]]; then
+        # No files, only scripts: check the version and that uninstall.sh is inside
+        pv="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$d/skytender-uninstall-run.pkg/PackageInfo" | head -n1)"
+        [[ "$pv" == "$VERSION" ]] || die "$n has package version ${pv:-?}, expected $VERSION."
+        [[ -x "$d/skytender-uninstall-run.pkg/Scripts/uninstall.sh" ]] || die "$n doesn't contain uninstall.sh."
+        return
+    fi
+    # Product archive: the command is in the core component package (see packaging/macos/build-pkg.sh)
+    pv="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$d/skytender-core.pkg/PackageInfo" | head -n1)"
     [[ "$pv" == "$VERSION" ]] || die "$n has package version ${pv:-?}, expected $VERSION."
-    bin="$d/Payload/usr/local/bin/$NAME"
+    bin="$d/skytender-core.pkg/Payload/usr/local/bin/$NAME"
     [[ -f "$bin" ]] || die "$n doesn't contain /usr/local/bin/$NAME."
     codesign --verify --strict "$bin" 2>/dev/null || die "The binary in $n doesn't have a valid signature."
     # Capture the output first: grep -q in a pipe would make codesign fail under pipefail.
@@ -245,7 +256,7 @@ for i in $SEL; do
     echo "▸ Checking ${P_FILE[$i]:t} …"
     check_sha "$P_FILE[$i]"
     case "$P_PLAT[$i]" in
-        macos)  check_macos  "$P_FILE[$i]" ;;
+        macos)  check_macos  "$P_FILE[$i]" "$P_ARCH[$i]" ;;
         arch)   check_arch   "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
         debian) check_debian "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
     esac
@@ -311,7 +322,12 @@ awk -v hdr="## [$VERSION]" '
     for i in $SEL; do
         n="${P_FILE[$i]:t}"
         case "$P_PLAT[$i]" in
-            macos) echo "| \`$n\` | $P_DESC[$i] – package and binary signed with Developer ID and notarized by Apple; double-click or \`sudo installer -pkg $n -target /\` |" ;;
+            macos)
+                if [[ "$P_ARCH[$i]" == uninstall ]]; then
+                    echo "| \`$n\` | $P_DESC[$i] – signed with Developer ID and notarized by Apple; double-click and choose what to remove |"
+                else
+                    echo "| \`$n\` | $P_DESC[$i] – package and binary signed with Developer ID and notarized by Apple; double-click (choose Agent, Server or both) or \`sudo installer -pkg $n -target /\` |"
+                fi ;;
             arch)  echo "| \`$n\` | $P_DESC[$i]; \`sudo pacman -U $n\` |" ;;
             *)     echo "| \`$n\` | $P_DESC[$i]; \`sudo apt install ./$n\` |" ;;
         esac

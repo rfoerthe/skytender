@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Skytender uninstaller (productbuild, see build-pkg.sh; the at-sign placeholder is the version).
+     Installs no files. Components in this order, all with only a postinstall script:
+       begin   always: empty flag directory /var/run/skytender-uninstall
+       agent   "Remove agent": flag
+       server  "Remove server": flag
+       purge   "Also delete configuration and data": flag
+       run     always: runs uninstall.sh with the flags (asks before deleting data) -->
+<installer-gui-script minSpecVersion="2">
+    <title>Uninstall Skytender</title>
+    <background file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <script><![CDATA[
+function agentInstalled() {
+    return system.files.fileExistsAtPath('/Library/LaunchDaemons/de.skytender.agent.plist');
+}
+function serverSetUp() {
+    return system.files.fileExistsAtPath('/Library/LaunchDaemons/de.skytender.server.plist');
+}
+function removesSomething() {
+    return choices.agent.selected || choices.server.selected;
+}
+]]></script>
+    <choices-outline>
+        <line choice="begin"/>
+        <line choice="agent"/>
+        <line choice="server"/>
+        <line choice="purge"/>
+        <line choice="run"/>
+    </choices-outline>
+    <choice id="begin" visible="false" enabled="false" selected="true">
+        <pkg-ref id="de.skytender.uninstall.begin"/>
+    </choice>
+    <choice id="agent" title="Remove agent" start_selected="agentInstalled()" enabled="agentInstalled()"
+        description="Stops the agent and removes its launchd job. Its configuration, pairing and repo passwords stay unless you also tick the last option. Greyed out if this Mac has no agent.">
+        <pkg-ref id="de.skytender.uninstall.agent"/>
+    </choice>
+    <choice id="server" title="Remove server" start_selected="serverSetUp()" enabled="serverSetUp()"
+        description="Stops the server and removes its launchd job. Its data (fleet CA, database) and the user _skytender stay unless you also tick the last option. Greyed out if this Mac is no server.">
+        <pkg-ref id="de.skytender.uninstall.server"/>
+    </choice>
+    <choice id="purge" title="Also delete configuration and data" start_selected="false"
+        enabled="removesSomething()" selected="removesSomething() &amp;&amp; my.choice.selected"
+        description="Deletes the configuration and data of what is removed: the agent's repo passwords, the server's fleet CA and database, and the user _skytender. Can't be undone; you are asked once more. Without the emergency kit the backups can no longer be read.">
+        <pkg-ref id="de.skytender.uninstall.purge"/>
+    </choice>
+    <choice id="run" visible="false" enabled="false" selected="true">
+        <pkg-ref id="de.skytender.uninstall.run"/>
+    </choice>
+    <pkg-ref id="de.skytender.uninstall.begin" version="@VERSION@" onConclusion="none">skytender-uninstall-begin.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.uninstall.agent" version="@VERSION@" onConclusion="none">skytender-uninstall-agent.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.uninstall.server" version="@VERSION@" onConclusion="none">skytender-uninstall-server.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.uninstall.purge" version="@VERSION@" onConclusion="none">skytender-uninstall-purge.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.uninstall.run" version="@VERSION@" onConclusion="none">skytender-uninstall-run.pkg</pkg-ref>
+</installer-gui-script>

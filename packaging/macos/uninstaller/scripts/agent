@@ -1,0 +1,4 @@
+#!/bin/sh
+# Skytender uninstaller: choice "agent" is ticked; the last component acts on it
+touch /var/run/skytender-uninstall/agent
+exit 0

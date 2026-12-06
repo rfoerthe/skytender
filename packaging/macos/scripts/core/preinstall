@@ -1,0 +1,8 @@
+#!/bin/sh
+# Upgrade: stop the running agent and server before the binary is replaced; postinstall
+# starts them again (the server only where its plist is in /Library/LaunchDaemons).
+# de.cbackup.agent: the same agent under its former name
+launchctl bootout system/de.skytender.agent 2>/dev/null || true
+launchctl bootout system/de.skytender.server 2>/dev/null || true
+launchctl bootout system/de.cbackup.agent 2>/dev/null || true
+exit 0

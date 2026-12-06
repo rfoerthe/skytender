@@ -1,0 +1,19 @@
+#!/bin/sh
+# Skytender – "Agent" choice: set up the agent (node ID, agent.toml) and start it
+CONF="/Library/Application Support/skytender/agent.toml"
+mkdir -p /Library/Logs/skytender
+if [ ! -f "$CONF" ]; then
+    /usr/local/bin/skytender agent init >/dev/null 2>&1 && echo "skytender: agent set up ($CONF)"
+fi
+launchctl bootstrap system /Library/LaunchDaemons/de.skytender.agent.plist 2>/dev/null || launchctl kickstart -k system/de.skytender.agent
+sleep 2
+echo "skytender: pairing code: $(/usr/local/bin/skytender agent pairing-code 2>/dev/null)"
+if [ ! -x /opt/homebrew/bin/restic ] && [ ! -x /usr/local/bin/restic ]; then
+    echo "skytender: restic is missing – brew install restic rclone"
+fi
+if [ ! -f "/Library/Application Support/skytender/rclone.conf" ] && [ ! -f /var/root/.config/rclone/rclone.conf ]; then
+    echo "skytender: no rclone configuration for root – the agent runs as root. For example:"
+    echo "  sudo install -m 600 ~/.config/rclone/rclone.conf \"/Library/Application Support/skytender/rclone.conf\""
+    echo "  sudo skytender agent reload"
+fi
+exit 0

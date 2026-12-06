@@ -12,6 +12,7 @@ use skytender_agent::{daemon, fmt_bytes};
 use skytender_proto::status::{AgentStatus, JobRecord};
 
 mod migrate;
+mod setup;
 
 #[derive(Parser)]
 #[command(name = "skytender", version, about = "Centrally managed restic backups")]
@@ -53,6 +54,26 @@ enum KitCmd {
 
 #[derive(Subcommand)]
 enum ServerCmd {
+    /// Make this machine a server in one step (as root): system user, data directory, a new
+    /// fleet or an imported bundle, and the service started at every boot
+    Setup {
+        /// Fleet name for a new fleet (shown in the CA certificate)
+        #[arg(long, default_value = "home", conflicts_with = "import")]
+        name: String,
+        /// Import this fleet bundle instead of creating a new fleet (move or standby;
+        /// passphrase: SKYTENDER_PASSPHRASE or stdin)
+        #[arg(long, value_name = "BUNDLE")]
+        import: Option<PathBuf>,
+        /// With --import: set up as a standby of this server API, e.g. server:8444
+        #[arg(long, requires = "import", value_name = "HOST:8444")]
+        standby: Option<String>,
+        /// With --import: only take over the CA and vault, leave the database empty
+        #[arg(long, requires = "import")]
+        ca_only: bool,
+    },
+    /// System user and data directory for the server, handed over to that user (run by the package scripts)
+    #[command(hide = true)]
+    Prepare,
     /// Create a new fleet (CA, certificates, database, admin password)
     Init {
         /// Data directory (default: /var/lib/skytender-server or /Library/Application Support/skytender-server)
@@ -243,21 +264,29 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
-/// Passphrase from SKYTENDER_PASSPHRASE or one line from stdin.
+/// Passphrase from SKYTENDER_PASSPHRASE, typed (hidden) or one line from stdin.
 fn passphrase(confirm: bool) -> Result<String> {
     if let Ok(p) = std::env::var("SKYTENDER_PASSPHRASE") {
         return Ok(p);
     }
-    eprintln!("Passphrase (at least 12 characters), then press Enter:");
-    let mut a = String::new();
-    std::io::stdin().read_line(&mut a)?;
-    let a = a.trim_end_matches(['\r', '\n']).to_string();
+    read_secret("Passphrase (at least 12 characters)", confirm)
+}
+
+/// One secret line. Typed at a terminal it isn't shown (and asked twice if `confirm`);
+/// otherwise it is read from stdin, so scripts can pipe it in.
+fn read_secret(what: &str, confirm: bool) -> Result<String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    eprint!("{what}, not shown while typing: ");
+    let a = rpassword::read_password().context("reading from the terminal")?;
     if confirm {
-        eprintln!("Repeat passphrase:");
-        let mut b = String::new();
-        std::io::stdin().read_line(&mut b)?;
-        if a != b.trim_end_matches(['\r', '\n']) {
-            bail!("passphrases don't match");
+        eprint!("Repeat: ");
+        if a != rpassword::read_password().context("reading from the terminal")? {
+            bail!("the entries don't match");
         }
     }
     Ok(a)
@@ -266,18 +295,34 @@ fn passphrase(confirm: bool) -> Result<String> {
 async fn server(cmd: ServerCmd) -> Result<()> {
     let dir = |d: Option<PathBuf>| d.unwrap_or_else(skytender_server::default_data_dir);
     match cmd {
-        ServerCmd::Init { data, name } => {
-            let data = dir(data);
-            let pw = skytender_server::init(&data, &name)?;
-            let fleet = skytender_server::fleet::Fleet::load(&data)?;
-            println!("Fleet created in {}", data.display());
-            println!("  Fleet CA   {}", fleet.fingerprint());
-            println!("  Server ID  {}", fleet.server_id);
-            println!("  Admin password: {pw}");
-            println!("Write down the password (change it with `skytender server set-password`).");
-            println!("Important: back up {}. The CA key can't be recovered.", data.join("fleet").display());
+        ServerCmd::Setup { name, import, standby, ca_only } => {
+            setup::require_root()?;
+            let acct = setup::prepare()?;
+            let data = setup::data_dir();
+            if setup::is_set_up(&data) {
+                if import.is_some() {
+                    bail!("{} already contains a fleet; import only into a new server", data.display());
+                }
+                println!("Already set up in {}; (re)starting the service.", data.display());
+            } else if let Some(file) = import {
+                import_bundle(&file, &data, standby, ca_only)?;
+            } else {
+                init_fleet(&data, &name)?;
+            }
+            setup::hand_over(&data, acct)?;
+            setup::start_service()?;
+            println!();
+            println!("Server started as user {}; it starts again at every boot.", setup::user_name());
+            println!("  Web UI   https://{}:8443", skytender_agent::config::default_node_name());
+            println!("  Log      {}", setup::log_hint());
             Ok(())
         }
+        ServerCmd::Prepare => {
+            setup::require_root()?;
+            setup::prepare()?;
+            Ok(())
+        }
+        ServerCmd::Init { data, name } => init_fleet(&dir(data), &name),
         ServerCmd::Run { data, listen, api_listen } => skytender_server::run(dir(data), listen, api_listen).await,
         ServerCmd::Promote { data } => {
             let st = skytender_server::open_state(&dir(data))?;
@@ -295,31 +340,7 @@ async fn server(cmd: ServerCmd) -> Result<()> {
             println!("Fleet bundle written: {} ({} KiB, epoch {})", out.display(), b.len() / 1024, st.db.epoch()?);
             Ok(())
         }
-        ServerCmd::ImportBundle { file, data, standby, ca_only } => {
-            let data = dir(data);
-            let pw = passphrase(false)?;
-            let opts = skytender_server::bundle::ImportOptions { standby, ca_only };
-            let r = skytender_server::bundle::import(&std::fs::read(&file)?, &pw, &data, &opts)?;
-            println!(
-                "Bundle from {} ({}) imported into {}",
-                r.from_server,
-                r.created.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
-                data.display()
-            );
-            println!("  Fleet CA   {}", r.fleet);
-            println!("  Server ID  {} (new)", r.server_id);
-            println!("  Role       {}", r.mode.label());
-            println!("  Epoch      {}", r.epoch);
-            if let Some(pw) = r.admin_password {
-                println!("  Admin password: {pw}");
-            }
-            if r.mode == skytender_server::role::Mode::Active {
-                println!(
-                    "Once started, this server takes over the agents; an old server that's still running gets rejected."
-                );
-            }
-            Ok(())
-        }
+        ServerCmd::ImportBundle { file, data, standby, ca_only } => import_bundle(&file, &dir(data), standby, ca_only),
         ServerCmd::EmergencyKit { data, out } => {
             let st = skytender_server::open_state(&dir(data))?;
             let pw = passphrase(true)?;
@@ -333,14 +354,48 @@ async fn server(cmd: ServerCmd) -> Result<()> {
             Ok(())
         }
         ServerCmd::SetPassword { data } => {
-            eprintln!("New admin password (at least 10 characters), then press Enter:");
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line)?;
-            skytender_server::set_password(&dir(data), line.trim_end_matches(['\r', '\n']))?;
+            let pw = read_secret("New admin password (at least 10 characters)", true)?;
+            skytender_server::set_password(&dir(data), &pw)?;
             println!("Password set.");
             Ok(())
         }
     }
+}
+
+fn init_fleet(data: &std::path::Path, name: &str) -> Result<()> {
+    let pw = skytender_server::init(data, name)?;
+    let fleet = skytender_server::fleet::Fleet::load(data)?;
+    println!("Fleet created in {}", data.display());
+    println!("  Fleet CA   {}", fleet.fingerprint());
+    println!("  Server ID  {}", fleet.server_id);
+    println!("  Admin password: {pw}");
+    println!("Write down the password (change it with `skytender server set-password`).");
+    println!("Important: back up {}. The CA key can't be recovered.", data.join("fleet").display());
+    Ok(())
+}
+
+fn import_bundle(file: &std::path::Path, data: &std::path::Path, standby: Option<String>, ca_only: bool) -> Result<()> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+    let pw = passphrase(false)?;
+    let opts = skytender_server::bundle::ImportOptions { standby, ca_only };
+    let r = skytender_server::bundle::import(&bytes, &pw, data, &opts)?;
+    println!(
+        "Bundle from {} ({}) imported into {}",
+        r.from_server,
+        r.created.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
+        data.display()
+    );
+    println!("  Fleet CA   {}", r.fleet);
+    println!("  Server ID  {} (new)", r.server_id);
+    println!("  Role       {}", r.mode.label());
+    println!("  Epoch      {}", r.epoch);
+    if let Some(pw) = r.admin_password {
+        println!("  Admin password: {pw}");
+    }
+    if r.mode == skytender_server::role::Mode::Active {
+        println!("Once started, this server takes over the agents; an old server that's still running gets rejected.");
+    }
+    Ok(())
 }
 
 async fn agent(cmd: AgentCmd, path: PathBuf) -> Result<()> {

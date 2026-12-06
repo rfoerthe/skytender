@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+:root { color-scheme: light dark; }
+body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; }
+h1 { font-size: 17px; font-weight: 600; margin: 0 0 8px; }
+p { margin: 0 0 10px; }
+ul, ol { margin: 0 0 10px; padding-left: 20px; }
+li { margin-bottom: 4px; }
+code { font: 12px ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<h1>Uninstall Skytender</h1>
+<p>On the next page you choose what to remove from this Mac:</p>
+<ul>
+<li><b>Remove agent</b>: the agent stops backing up this Mac.</li>
+<li><b>Remove server</b>: the web UI and management stop on this Mac. If it was the active
+server, promote the standby first or move the server with a fleet bundle.</li>
+<li><b>Also delete configuration and data</b> (off): otherwise the configuration, the pairing,
+the repo passwords and the server's data stay, and a later installation picks them up again.</li>
+</ul>
+<p>Once neither agent nor server is left, the <code>skytender</code> command is removed too.
+Your backups in the cloud are never touched.</p>
+</body>
+</html>

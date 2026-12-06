@@ -1,19 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Installer layout for the Skytender .pkg (productbuild, see build-pkg.sh). build-pkg.sh fills
-     in the version and the component package's file name (the at-sign placeholders below). -->
+     in the version (the at-sign placeholder below).
+
+     Three component packages, installed in this order:
+       skytender-core.pkg    the command, docs, uninstall.sh and the server's plist template;
+                             always installed; restarts agent and server where they are set up
+       skytender-agent.pkg   "Agent": launchd job, agent set up and started
+       skytender-server.pkg  "Server": no files; asks with dialogs (new fleet, standby with a
+                             fleet bundle, take over) and runs `skytender server setup`
+     The Installation Type page always shows the choices. -->
 <installer-gui-script minSpecVersion="2">
     <title>Skytender</title>
     <background file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
     <background-darkAqua file="background.tiff" mime-type="image/tiff" alignment="bottomleft" scaling="none"/>
     <welcome file="welcome.html" mime-type="text/html"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>
-    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <domains enable_localSystem="true" enable_anywhere="false" enable_currentUserHome="false"/>
+    <script><![CDATA[
+function serverSetUp() {
+    return system.files.fileExistsAtPath('/Library/LaunchDaemons/de.skytender.server.plist');
+}
+function agentInstalled() {
+    return system.files.fileExistsAtPath('/Library/LaunchDaemons/de.skytender.agent.plist');
+}
+// The agent is the default, except when updating a Mac that runs only the server
+function agentByDefault() {
+    return agentInstalled() || !serverSetUp();
+}
+]]></script>
     <choices-outline>
-        <line choice="de.skytender.pkg"/>
+        <line choice="core"/>
+        <line choice="agent"/>
+        <line choice="server"/>
     </choices-outline>
-    <choice id="de.skytender.pkg" visible="false" title="Skytender">
+    <choice id="core" title="Skytender command" enabled="false" selected="true"
+        description="The skytender command in /usr/local/bin, the documentation and the uninstaller. Always installed.">
         <pkg-ref id="de.skytender.pkg"/>
     </choice>
-    <pkg-ref id="de.skytender.pkg" version="@VERSION@" onConclusion="none">@COMPONENT@</pkg-ref>
+    <choice id="agent" title="Agent" start_selected="agentByDefault()"
+        description="Backs up this Mac: runs as root, is managed by the Skytender server and keeps backing up when the server is away. Pair it in the web UI afterwards.">
+        <pkg-ref id="de.skytender.agent.pkg"/>
+    </choice>
+    <choice id="server" title="Server" start_selected="false" enabled="!serverSetUp()"
+        description="Web UI and management for all agents. During the installation you choose: a new fleet, a standby of an existing server (you pick its fleet bundle) or taking over from the active server. Pick a Mac that stays on. Greyed out if this Mac is already a server: it is updated anyway.">
+        <pkg-ref id="de.skytender.server.pkg"/>
+    </choice>
+    <pkg-ref id="de.skytender.pkg" version="@VERSION@" onConclusion="none">skytender-core.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.agent.pkg" version="@VERSION@" onConclusion="none">skytender-agent.pkg</pkg-ref>
+    <pkg-ref id="de.skytender.server.pkg" version="@VERSION@" onConclusion="none">skytender-server.pkg</pkg-ref>
 </installer-gui-script>

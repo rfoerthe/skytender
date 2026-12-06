@@ -13,8 +13,8 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 </style>
 </head>
 <body>
-<h1>The agent is running</h1>
-<p>On a first installation, three steps remain:</p>
+<h1>Next steps</h1>
+<p><b>Agent</b> – on a first installation:</p>
 <ol>
 <li><b>Full Disk Access:</b> System Settings › Privacy &amp; Security › Full Disk Access › “+”,
 then press ⌘⇧G and choose <code>/usr/local/bin/skytender</code>. Without it the agent can't
@@ -25,6 +25,10 @@ code that <code>sudo skytender agent pairing-code</code> shows in Terminal.</li>
 <code>sudo install -m 600 ~/.config/rclone/rclone.conf "/Library/Application Support/skytender/rclone.conf"</code>
 and then <code>sudo skytender agent reload</code>.</li>
 </ol>
+<p><b>Server</b> – if you skipped its dialogs, set it up in Terminal:
+<code>sudo skytender server setup</code> for a new fleet, or
+<code>sudo skytender server setup --import BUNDLE --standby ACTIVE-SERVER:8444</code> for a standby.
+The server renews kDrive tokens with rclone: <code>brew install rclone</code>.</p>
 <p>To uninstall: <code>sudo /usr/local/share/skytender/uninstall.sh</code></p>
 </body>
 </html>

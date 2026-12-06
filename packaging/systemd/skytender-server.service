@@ -3,7 +3,7 @@ Description=Skytender management server (web UI, discovery, alerts)
 Documentation=file:///usr/share/doc/skytender/README.md
 After=network-online.target
 Wants=network-online.target
-# Only start after `sudo -u skytender skytender server init` or `import-bundle`
+# Only start after `sudo skytender server setup` (or `server init`/`import-bundle` by hand)
 ConditionPathExists=/var/lib/skytender-server/fleet/ca.pem
 
 [Service]
