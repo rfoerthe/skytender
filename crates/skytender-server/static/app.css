@@ -63,8 +63,8 @@ aside.side { background: var(--side); color: var(--side-fg); display: flex; flex
   padding: var(--s5) var(--s3) var(--s4); position: sticky; top: 0; height: 100vh; }
 aside.side .brand { display: flex; align-items: center; gap: var(--s3); color: #fff; font-weight: 650; font-size: 16px;
   padding: 0 var(--s2) var(--s4); text-decoration: none; }
-.mark { width: 28px; height: 28px; border-radius: var(--r-sm); display: grid; place-items: center; color: #fff;
-  background: linear-gradient(135deg, #38bdf8, #2563eb); }
+/* The Skytender mark (docs/branding/): <svg class="mark"> with the #brand-mark symbol from base.html */
+.mark { width: 28px; height: 28px; flex: none; display: block; }
 aside.side .navlbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--side-muted); padding: var(--s3) var(--s3) var(--s1); }
 aside.side nav { display: flex; flex-direction: column; gap: 2px; }
 aside.side nav a, aside.side button.navlink { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3); border-radius: var(--r-sm);

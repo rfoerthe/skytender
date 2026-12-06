@@ -99,8 +99,17 @@ if [ -n "${SKYTENDER_SIGN_PKG:-}" ]; then
     echo "Signing package with: $SKYTENDER_SIGN_PKG"
     sign=(--sign "$SKYTENDER_SIGN_PKG" --timestamp)
 fi
+# The payload as a component package, wrapped by productbuild into the .pkg that is shipped:
+# that adds the Installer window's background (the Skytender mark), a welcome page and a
+# closing page with the next steps (packaging/macos/resources/). Only the outer package is signed.
 pkgbuild --root "$pkgroot" --scripts packaging/macos/scripts --identifier de.skytender.pkg \
-    --version "$version" --install-location / "${sign[@]}" "$out"
+    --version "$version" --install-location / "$work/skytender-component.pkg"
+res=packaging/macos/resources
+install -d "$work/resources"
+install -m644 "$res/background.tiff" "$res/welcome.html" "$res/conclusion.html" "$work/resources/"
+sed -e "s/@VERSION@/$version/" -e "s/@COMPONENT@/skytender-component.pkg/" "$res/distribution.xml" > "$work/distribution.xml"
+productbuild --distribution "$work/distribution.xml" --resources "$work/resources" --package-path "$work" \
+    "${sign[@]}" "$out"
 if [ -n "${SKYTENDER_SIGN_PKG:-}" ] && [ -n "${SKYTENDER_NOTARY_PROFILE:-}" ]; then
     xcrun notarytool submit "$out" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" \
         --wait --output-format json > "$work/notary-pkg.json"

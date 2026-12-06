@@ -88,6 +88,7 @@ It aborts if there's a profile but no identity, and also if Apple rejects the no
 - The binary is signed with the **hardened runtime** and a timestamp, and notarized. With this stable signature macOS keeps Full Disk Access across updates.
 - **Package downloaded (e.g. from a GitHub release):** on double-click Gatekeeper checks the signature of the `.pkg`, not of the binary. If there's a "Developer ID Installer" identity in the keychain, the script signs the package with it, notarizes it and staples the ticket (`stapler`). With several identities, set `SKYTENDER_SIGN_PKG="Developer ID Installer: …"`.
 - **Without an installer certificate** the `.pkg` stays unsigned. Gatekeeper then blocks a downloaded package ("Apple could not verify …"). You can still install it with `sudo installer -pkg skytender-<ver>.pkg -target /`: the command-line `installer` doesn't run a Gatekeeper check.
+- **Installer window:** the script wraps the payload with `productbuild`, which adds the Skytender mark as the window's background, a welcome page and a closing page with the next steps (Full Disk Access, pairing, rclone for root). These live in `packaging/macos/resources/`; after changing the mark, regenerate `background.tiff` with `packaging/macos/resources/render-background.sh` (headless Chrome).
 
 ## What the packages do
 

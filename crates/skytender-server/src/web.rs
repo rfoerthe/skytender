@@ -1233,6 +1233,8 @@ async fn static_file(Path(file): Path<String>, headers: HeaderMap) -> Response {
         "text/javascript"
     } else if file.ends_with(".css") {
         "text/css"
+    } else if file.ends_with(".svg") {
+        "image/svg+xml"
     } else {
         "application/octet-stream"
     };
