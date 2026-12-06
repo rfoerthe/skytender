@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "skytender"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "skytender-agent"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "skytender-pki"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "skytender-proto"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "humantime-serde",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "skytender-server"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "argon2",

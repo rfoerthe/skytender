@@ -6,10 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-06
+
+### Summary
+A server is now one command away, on Linux and on macOS: `sudo skytender server setup`
+creates the fleet (or imports a fleet bundle as a standby or to take over), hands the data
+directory to the server's own system user and starts the service at every boot. On a Mac the
+server runs as the new system user `_skytender`, the installer can set up a server or standby
+through dialogs, and a separate uninstaller package removes the agent, the server or both.
+Passphrases and passwords are no longer shown while typing, Skytender has a logo of its own,
+and the plan form shows what the selected source and target stand for. The agent didn't
+change, so agents of 0.9.0 keep working with a 1.0.0 server and it is enough to update the
+machines that run a server.
+
 ### Added
 - **macOS uninstaller package:** `build-pkg.sh` also builds `skytender-uninstall-<version>.pkg` (signed and notarized like the installer). It installs no files; its choices **Remove agent** and **Remove server** are ticked for what is on the Mac, and **Also delete configuration and data** is off and asks once more before deleting repo passwords or the fleet CA. Once neither agent nor server is left, the command goes too. `uninstall.sh` has the same modes: `--agent`, `--server` and `--purge` (without `--agent`/`--server` it removes both, as before). `github-release.sh` recognises and checks the uninstaller.
 - **macOS installer: choose Agent, Server or both:** the Installation Type page lists the choices **Agent** (on by default) and **Server** (off). With Server ticked, dialogs during the installation ask whether this Mac starts a new fleet, becomes a standby (pick the fleet bundle in a file dialog, enter its passphrase and the active server's address) or takes over from the active server, then run `skytender server setup`; a new fleet's admin password is shown in a dialog and stays out of the install log. Updating a Mac that only runs the server leaves the agent off; on a Mac that already is a server the Server choice is greyed out and the server is updated anyway. `sudo installer -pkg` installs the agent as before and shows no dialogs.
-- **`skytender server setup`: one command makes a machine a server:** run as root, it makes sure the server's system user exists, creates the fleet (or imports a fleet bundle with `--import`, as a standby with `--standby HOST:8444`), hands the data directory to that user and starts the service at every boot, with systemd on Linux and launchd on macOS. It replaces `sudo -u skytender skytender server init` followed by `systemctl enable --now`; those still work. Running it again on a set-up server only restarts it, and on macOS it re-enables a server that was turned off with `launchctl disable`. The bundle is read as root, so it no longer has to be copied to a place the server user can read.
+- **`skytender server setup`: one command makes a machine a server:** run as root, it makes sure the server's system user exists, creates the fleet (or imports a fleet bundle with `--import`, as a standby with `--standby HOST:8444`), hands the data directory to that user and starts the service at every boot, with systemd on Linux and launchd on macOS. It replaces `sudo -u skytender skytender server init` followed by `systemctl enable --now`; those still work. Running it again on a set-up server only restarts it, and on macOS it re-enables a server that was turned off with `launchctl disable`. The bundle is read as root, so it no longer has to be copied to a place the server user can read. The fleet bundle section on the Settings page shows these commands for moving the server and for a standby.
 - **Server and standby on macOS:** `server setup` creates the hidden system user `_skytender` (alias `skytender`, like Apple's `_www`/`www`) and the server's launchd job runs as that user instead of root, just as on Linux. A Mac with only the agent gets neither the user nor a server data directory. `docs/ROLLOUT.md` has a new section on running a server or standby on a Mac. A server set up by hand with an earlier package ran as root; the update creates `_skytender` and hands its data directory and log over. `uninstall.sh --purge` also removes the user.
 
 ### Changed
@@ -20,6 +33,7 @@ All notable changes to this project are documented here. The format is based on
 - **Plan form shows what source and target stand for:** under the Source dropdown the form lists the selected source's paths (and how many exclude patterns it has), under the Target dropdown the full restic repository this node gets on that target, e.g. `rclone:internxt:restic/<node ID>`. Both follow the selection as it changes.
 
 ### Fixed
+- **Node page: the Plans table fits next to Events again:** with the new restic command button, the plan actions no longer fit on one line at about 1440 px next to the Events column, so the table ran past its column. The actions now wrap onto a second line when space is short, and the "Last success" and "Next" times no longer break in the middle.
 - **`github-release.sh` checks the macOS package again:** since the installer got its own pages, the `.pkg` is a product archive and the command sits in a component package; the release check looked for it at the top level and would have stopped at the next release. It now checks `skytender-core.pkg` inside.
 
 ## [0.9.0] - 2026-12-06
@@ -286,7 +300,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/rfoerthe/skytender/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/rfoerthe/skytender/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rfoerthe/skytender/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/rfoerthe/skytender/compare/v0.6.0...v0.7.0
