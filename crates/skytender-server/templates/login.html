@@ -3,7 +3,7 @@
 {% block bare %}
 <div class="login-wrap">
 <div class="login">
-  <div class="brand"><span class="mark"><svg class="i"><use href="#i-cloud"/></svg></span>Skytender</div>
+  <div class="brand"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#brand-mark"/></svg>Skytender</div>
   {% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
   <form method="post" action="/login">
     <label>Admin password <input type="password" name="password" autofocus required></label>

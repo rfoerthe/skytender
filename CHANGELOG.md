@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Changed
+- **New logo:** Skytender has a mark of its own, three stacked rounded bars that form a cloud and stand for snapshots over time. It replaces the cloud icon in the sidebar, on the login and error pages, and is the web UI's favicon (browser tab and bookmarks). The SVG files and the construction rules are in `docs/branding/`.
 - **Plan form shows what source and target stand for:** under the Source dropdown the form lists the selected source's paths (and how many exclude patterns it has), under the Target dropdown the full restic repository this node gets on that target, e.g. `rclone:internxt:restic/<node ID>`. Both follow the selection as it changes.
 
 ## [0.9.0] - 2026-12-06

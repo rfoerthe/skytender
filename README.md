@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/branding/skytender-mark.svg" alt="" width="88">
+
 # Skytender
 
 **Centrally managed restic backups for macOS and Linux on your LAN.**<br>
