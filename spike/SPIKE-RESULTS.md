@@ -19,7 +19,7 @@ Spike code: [`cbspike/src/main.rs`](cbspike/src/main.rs) (a single binary: `anno
 
 - `_cbackup._tcp.local.` with TXT `id`, `v`, `os`, `fleet` resolves on both systems in **~0.4–0.8 s**; `avahi-browse` also sees the Rust announcements → interop with Avahi is fine, no conflict on port 5353.
 - **Finding:** without filtering, the agent announces on *all* interfaces: `docker0` (172.17.0.1), `veth*`, loopback and numerous IPv6 addresses (ULA + link-local). On the VM host this would also affect `virbr*`/`br-*`.
-- **Solution (implemented in the spike, `--lan-only`):** disable IPv6 and exclude virtual interfaces by prefix (`lo, docker, veth, br-, virbr, vnet, tap, tun, utun, wg, zt, tailscale, bridge, awdl, llw, anpi, ap1`). Result: only `192.0.2.10` and `192.168.1.109` remain.
+- **Solution (implemented in the spike, `--lan-only`):** disable IPv6 and exclude virtual interfaces by prefix (`lo, docker, veth, br-, virbr, vnet, tap, tun, utun, wg, zt, tailscale, bridge, awdl, llw, anpi, ap1`). Result: only `192.0.2.10` and `192.0.2.11` remain.
 - **Finding:** server1 is connected via both LAN *and* Wi-Fi on the same subnet → two addresses per node. The server must keep several addresses per node and use the first reachable one (the TLS identity isn't tied to the IP, see 2).
 - Resolve events arrive multiple times (per interface/address update) → deduplicate by `id` in the server.
 
