@@ -58,6 +58,62 @@ pub fn build(st: &State) -> Result<Kit> {
     })
 }
 
+/// The secrets one node has reported, `None` until it has.
+pub fn node(st: &State, node_id: &str) -> Result<Option<NodeSecrets>> {
+    let Some(enc) = st.db.secrets(node_id)? else { return Ok(None) };
+    let plain = st.fleet().vault.decrypt(&enc).with_context(|| format!("secrets of {node_id}"))?;
+    Ok(Some(serde_json::from_slice(&plain)?))
+}
+
+/// A plain restic command for a plan's repo, to run on the node itself (the agent's rclone
+/// config and repo password), in two versions: `command` with the password, `masked` without.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResticCommand {
+    pub command: String,
+    pub masked: String,
+}
+
+/// `restic ls` of the plan's newest snapshot. Several plans can share a repo (same node and
+/// target), so the snapshot is picked by the `plan:<name>` tag the agent sets. The command
+/// starts with a space, which keeps it out of the shell history (bash `ignorespace`, zsh
+/// `HIST_IGNORE_SPACE`). It empties `RESTIC_PASSWORD_FILE` and `RESTIC_PASSWORD_COMMAND`:
+/// restic prefers both to `RESTIC_PASSWORD`, so a root shell set up for another repo would
+/// otherwise make it fail with "wrong password" (`-r` already beats `RESTIC_REPOSITORY`).
+/// Errs with a message for the user when the node hasn't reported the repo or its password yet.
+pub fn restic_ls(secrets: &NodeSecrets, target: &str, plan: &str) -> Result<ResticCommand, String> {
+    let repo = secrets
+        .repos
+        .iter()
+        .find(|r| r.target == target)
+        .ok_or_else(|| format!("{} hasn't reported a repo on target {target} yet.", secrets.node_name))?;
+    let password = repo
+        .password
+        .as_deref()
+        .ok_or_else(|| format!("The repo on {target} hasn't been created yet – the plan's first backup creates it."))?;
+    let config =
+        secrets.rclone_config_path.as_deref().map(|p| format!("RCLONE_CONFIG={} ", sh_quote(p))).unwrap_or_default();
+    let rest =
+        format!("restic -r {} ls latest --tag {}", sh_quote(&repo.repository), sh_quote(&format!("plan:{plan}")));
+    Ok(ResticCommand {
+        command: format!(" {config}{NO_OTHER_PASSWORD}RESTIC_PASSWORD={} {rest}", sh_quote_always(password)),
+        masked: format!(" {config}{NO_OTHER_PASSWORD}RESTIC_PASSWORD='••••••••' {rest}"),
+    })
+}
+
+/// Clears the password sources restic would use instead of `RESTIC_PASSWORD`.
+const NO_OTHER_PASSWORD: &str = "RESTIC_PASSWORD_FILE= RESTIC_PASSWORD_COMMAND= ";
+
+/// Quotes a word for POSIX shells, only where needed.
+fn sh_quote(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if !s.is_empty() && s.chars().all(plain) { s.to_string() } else { sh_quote_always(s) }
+}
+
+/// Single quotes, with each `'` written as `'\''`.
+fn sh_quote_always(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
 pub fn export(st: &State, passphrase: &str) -> Result<Vec<u8>> {
     sealed::seal(passphrase, &serde_json::to_vec(&build(st)?)?)
 }
@@ -165,5 +221,49 @@ mod tests {
         }
         let sealed = sealed::seal("passphrase long enough", &serde_json::to_vec(&kit).unwrap()).unwrap();
         assert_eq!(open(&sealed, "passphrase long enough").unwrap().nodes[0].secrets.node_name, "server1");
+    }
+
+    fn secrets(password: Option<&str>, rclone_config_path: Option<&str>) -> NodeSecrets {
+        NodeSecrets {
+            node_id: "n1".into(),
+            node_name: "bambi".into(),
+            repos: vec![RepoSecret {
+                target: "local".into(),
+                repository: "rclone::local:/var/tmp/cb/n1".into(),
+                password: password.map(Into::into),
+            }],
+            rclone_config_path: rclone_config_path.map(Into::into),
+            rclone_config: None,
+        }
+    }
+
+    #[test]
+    fn restic_ls_command() {
+        let s = secrets(Some("it's s3cret $HOME"), Some("/var/lib/skytender/rclone.conf"));
+        let c = restic_ls(&s, "local", "home-local").unwrap();
+        assert_eq!(
+            c.command,
+            r" RCLONE_CONFIG=/var/lib/skytender/rclone.conf RESTIC_PASSWORD_FILE= RESTIC_PASSWORD_COMMAND= RESTIC_PASSWORD='it'\''s s3cret $HOME' restic -r rclone::local:/var/tmp/cb/n1 ls latest --tag plan:home-local"
+        );
+        assert_eq!(
+            c.masked,
+            " RCLONE_CONFIG=/var/lib/skytender/rclone.conf RESTIC_PASSWORD_FILE= RESTIC_PASSWORD_COMMAND= RESTIC_PASSWORD='••••••••' restic -r rclone::local:/var/tmp/cb/n1 ls latest --tag plan:home-local"
+        );
+        // No known rclone config: restic/rclone fall back to the default one.
+        let c = restic_ls(&secrets(Some("pw"), None), "local", "p").unwrap();
+        assert!(
+            c.command.starts_with(" RESTIC_PASSWORD_FILE= RESTIC_PASSWORD_COMMAND= RESTIC_PASSWORD='pw' restic"),
+            "{}",
+            c.command
+        );
+        // Paths with spaces get quoted.
+        let c = restic_ls(&secrets(Some("pw"), Some("/Users/a b/rclone.conf")), "local", "p").unwrap();
+        assert!(c.command.starts_with(" RCLONE_CONFIG='/Users/a b/rclone.conf' "), "{}", c.command);
+    }
+
+    #[test]
+    fn restic_ls_needs_repo_and_password() {
+        assert!(restic_ls(&secrets(None, None), "local", "p").unwrap_err().contains("hasn't been created yet"));
+        assert!(restic_ls(&secrets(Some("pw"), None), "kdrive", "p").unwrap_err().contains("bambi hasn't reported"));
     }
 }

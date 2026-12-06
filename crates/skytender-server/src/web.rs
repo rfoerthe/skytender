@@ -35,6 +35,7 @@ pub fn router(st: State) -> Router {
         .route("/nodes/{id}", get(node_page))
         .route("/p/nodes/{id}", get(node_partial))
         .route("/p/nodes/{id}/events", get(node_events_partial))
+        .route("/p/nodes/{id}/plans/{name}/restic-ls", get(plan_restic_ls))
         .route("/nodes/{id}/pair", post(node_pair))
         .route("/nodes/{id}/settings", post(node_settings))
         .route("/nodes/{id}/forget", post(node_forget))
@@ -573,14 +574,16 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
     RunView { plan, target: r.target.clone(), percent, detail, initial: r.initial }
 }
 
-fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
+/// The node's plans: the server-side definitions; for unmanaged nodes, the agent's own.
+fn plan_defs(st: &State, n: &NodeRow) -> Vec<Plan> {
     let plans = st.db.plans(&n.id).unwrap_or_default();
+    if plans.is_empty() { n.status.as_ref().map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans }
+}
+
+fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
     let status = n.status.as_ref();
     let mut out = Vec::new();
-    // Server-side definitions; for unmanaged nodes, the agent's own plans
-    let defs: Vec<Plan> =
-        if plans.is_empty() { status.map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans };
-    for p in defs {
+    for p in plan_defs(st, n) {
         let ps = status.and_then(|s| s.agent.plans.iter().find(|x| x.name == p.name));
         let running = status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name));
         let (label, class) = if running { ("running", "run") } else { status_label(ps.and_then(|x| x.last_status)) };
@@ -1492,6 +1495,41 @@ async fn plan_run(AxState(st): AxState<State>, Path((id, name)): Path<(String, S
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
     Ok(toast(class, &msg))
+}
+
+/// Answer of `/p/nodes/{id}/plans/{name}/restic-ls` for the dialog in app.js: either the
+/// command (with and without the repo password) or `error`.
+#[derive(serde::Serialize, Default)]
+struct ResticLsJson {
+    command: String,
+    masked: String,
+    error: String,
+}
+
+/// The `restic ls` command for a plan, with the repo password, to run on the node. A GET
+/// (also works on a passive server, nothing changes) that is never cached; the session
+/// cookie is SameSite=Strict, so other sites can't make the browser fetch it. Logged,
+/// because it hands out a repo password.
+async fn plan_restic_ls(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let answer = match plan_defs(&st, &n).into_iter().find(|p| p.name == name) {
+        None => Err(format!("Unknown plan {name}")),
+        Some(p) => match crate::kit::node(&st, &n.id)? {
+            None => Err(format!(
+                "The server has no secrets from {} yet. They arrive with the node's next status report.",
+                n.display_name()
+            )),
+            Some(s) => crate::kit::restic_ls(&s, &p.target, &p.name),
+        },
+    };
+    let body = match answer {
+        Ok(c) => {
+            tracing::info!(node = %n.display_name(), plan = %name, "restic ls command with repo password handed out");
+            ResticLsJson { command: c.command, masked: c.masked, error: String::new() }
+        }
+        Err(error) => ResticLsJson { error, ..Default::default() },
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response())
 }
 
 // ------------------------------------------------------------------ Validation

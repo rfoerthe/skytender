@@ -108,6 +108,87 @@
     dlg.querySelector('button[value=cancel]').focus();
   });
 
+  // ---------------------------------------------------------------- restic command dialog
+  // button[data-restic-ls=URL] in the plans table opens dialog#restic-ls with the restic
+  // command the server builds for the plan (with the repo password, so it's only fetched on
+  // click and never cached). The dialog shows it masked; "Show password" reveals it, "Copy"
+  // always copies the real one. Closing the dialog forgets it.
+  let cmd = null; // { command, masked } of the open dialog
+  let cmdSeq = 0;
+  const cmdDialog = () => document.getElementById('restic-ls');
+  const cmdShow = (dlg) => {
+    const reveal = dlg.querySelector('[data-cmd-reveal]');
+    dlg.querySelector('pre.cmd code').textContent = cmd ? (reveal.checked ? cmd.command : cmd.masked) : '';
+    dlg.querySelector('pre.cmd').hidden = !cmd;
+    reveal.disabled = !cmd;
+    dlg.querySelector('[data-cmd-copy]').disabled = !cmd;
+  };
+  const cmdMsg = (dlg, text, err) => {
+    const p = dlg.querySelector('.cmd-msg');
+    p.textContent = text;
+    p.classList.toggle('err', !!err);
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-restic-ls]');
+    const dlg = cmdDialog();
+    if (!b || !dlg || !dlg.showModal) return;
+    const seq = ++cmdSeq;
+    cmd = null;
+    dlg.querySelector('.plan').textContent = b.dataset.plan;
+    dlg.querySelector('[data-cmd-reveal]').checked = false;
+    cmdShow(dlg);
+    cmdMsg(dlg, 'Loading…');
+    dlg.showModal();
+    dlg.querySelector('button[value=close]').focus();
+    try {
+      const r = await fetch(b.dataset.resticLs, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      if (seq !== cmdSeq || !dlg.open) return;
+      if (j.error) { cmdMsg(dlg, j.error, true); return; }
+      cmd = { command: j.command, masked: j.masked };
+      cmdMsg(dlg, '');
+      cmdShow(dlg);
+      dlg.querySelector('[data-cmd-copy]').focus();
+    } catch (err) {
+      if (seq === cmdSeq) cmdMsg(dlg, `Could not load the command (${err.message}).`, true);
+    }
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.matches?.('[data-cmd-reveal]')) cmdShow(cmdDialog());
+  });
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-cmd-copy]');
+    if (!b || !cmd) return;
+    const dlg = cmdDialog();
+    const copied = () => {
+      cmdMsg(dlg, 'Copied – the clipboard now holds the repo password.');
+      b.querySelector('span').textContent = 'Copied';
+      setTimeout(() => { b.querySelector('span').textContent = 'Copy'; }, 2000);
+    };
+    try {
+      await navigator.clipboard.writeText(cmd.command);
+      copied();
+    } catch {
+      // No clipboard API (or not allowed): copy the selected command the old way, and if
+      // that fails too, leave it shown and selected for ⌘C / Ctrl+C.
+      dlg.querySelector('[data-cmd-reveal]').checked = true;
+      cmdShow(dlg);
+      getSelection().selectAllChildren(dlg.querySelector('pre.cmd code'));
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch { /* not supported */ }
+      if (ok) copied();
+      else cmdMsg(dlg, 'The browser didn\'t allow copying – the command is selected, press ⌘C / Ctrl+C.', true);
+    }
+  });
+  document.addEventListener('close', (e) => {
+    if (e.target.id !== 'restic-ls') return;
+    cmd = null;
+    cmdSeq++;
+    cmdShow(e.target);
+    cmdMsg(e.target, '');
+  }, true);
+
   // ---------------------------------------------------------------- Light/dark theme
   // base.html sets <html data-theme> before the first paint. The sidebar switch saves an
   // explicit choice; without one the theme follows the OS setting, also when it changes.

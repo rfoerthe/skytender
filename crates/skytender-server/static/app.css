@@ -398,6 +398,14 @@ dialog.confirm h3 svg.i { color: var(--err); }
 dialog.confirm.primary h3 svg.i { color: var(--accent); }
 dialog.confirm p { margin: 0; color: var(--muted); }
 dialog.confirm .row { display: flex; justify-content: flex-end; gap: var(--s2); margin-top: var(--s6); }
+dialog.confirm.cmd { width: min(720px, calc(100vw - 32px)); }
+dialog.confirm.cmd pre.cmd { font: 12.5px/1.5 var(--mono); background: var(--field); border: 1px solid var(--line); border-radius: var(--r-sm);
+  padding: var(--s3); margin: var(--s4) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+dialog.confirm.cmd p.cmd-msg { margin-top: var(--s2); font-size: var(--fs-sm); min-height: 1.4em; }
+dialog.confirm.cmd p.cmd-msg.err { color: var(--err-ink); }
+dialog.confirm.cmd .row { align-items: center; }
+dialog.confirm.cmd label.reveal { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-size: var(--fs-sm); color: var(--muted); cursor: pointer; }
+dialog.confirm.cmd label.reveal:has(input:disabled) { opacity: .4; cursor: default; }
 
 /* ------------------------------------------------------------ Toasts */
 .toasts { position: fixed; right: var(--s6); bottom: var(--s6); z-index: 100; display: flex; flex-direction: column; gap: var(--s2);

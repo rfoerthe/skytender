@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **restic command per plan:** a new button (terminal icon) in the node page's plan table opens a dialog with a ready-made `restic ls` of the plan's newest snapshot (picked by its `plan:<name>` tag), with the repository URL, the agent's rclone config and the repo password, to run on the node as root. The password is masked until "Show password" is ticked; "Copy" always copies the full command. The command starts with a space so it stays out of the shell history, and it clears `RESTIC_PASSWORD_FILE` and `RESTIC_PASSWORD_COMMAND`, which restic would otherwise prefer to the password in the command (e.g. in a root shell set up for another repo). The server fetches it only on click and never caches it, and logs each time a command is handed out. If the server has no secrets from the node yet or the repo hasn't been created, the dialog says so.
+
 ### Changed
 - **Targets page shows maintenance schedules in plain English** ("Clean up Sundays at 05:00", "Data 5% monthly on the 1st at 07:00"), like the node page; the cron expression appears on hover. Expressions that can't be put into words are still shown as cron.
 

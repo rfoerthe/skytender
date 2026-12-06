@@ -29,6 +29,8 @@
         <td class="actions-cell">
           <button class="small secondary" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML"><svg class="i"><use href="#i-play"/></svg>Back up now</button>
           <a class="button small ghost" href="/nodes/{{ node.id }}/plans/{{ p.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+          <button type="button" class="small ghost" data-restic-ls="/p/nodes/{{ node.id }}/plans/{{ p.name|urlencode_strict }}/restic-ls" data-plan="{{ p.name }}"
+            title="restic command to list this plan's newest snapshot on the node" aria-label="restic command for {{ p.name }}"><svg class="i"><use href="#i-terminal"/></svg></button>
           <form method="post" action="/nodes/{{ node.id }}/plans/{{ p.name }}/delete" class="inline"
             data-confirm="The plan stops running on the node. The repo and its snapshots are kept." data-confirm-title="Delete plan {{ p.name }}?" data-confirm-ok="Delete plan"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form>
         </td>

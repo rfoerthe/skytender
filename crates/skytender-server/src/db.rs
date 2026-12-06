@@ -389,6 +389,11 @@ impl Db {
         Ok(())
     }
 
+    /// Encrypted secrets of one node, if collected.
+    pub fn secrets(&self, node: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.c().query_row("SELECT body FROM secrets WHERE node_id = ?1", [node], |r| r.get(0)).optional()?)
+    }
+
     /// (Node ID, encrypted contents, timestamp) of all collected secrets.
     pub fn all_secrets(&self) -> Result<Vec<StoredSecret>> {
         let c = self.c();
