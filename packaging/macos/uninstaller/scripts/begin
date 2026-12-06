@@ -1,0 +1,6 @@
+#!/bin/sh
+# Skytender uninstaller, first component: start with an empty set of flags
+FLAGS=/var/run/skytender-uninstall
+rm -rf "$FLAGS"
+mkdir -m 700 "$FLAGS"
+exit 0

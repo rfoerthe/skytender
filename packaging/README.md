@@ -13,7 +13,7 @@ Everything at once on the Mac (macOS `.pkg`, Arch via Lima, Debian directly with
 
 `cargo clean` wipes the `target/` directory first so everything is built from scratch. Existing packages of the same version are skipped; `-f` rebuilds them. If one part fails, the others keep going; at the end the script prints a summary and verifies every `.sha256` in `dist/`. The individual scripts' environment variables still apply (e.g. `SKYTENDER_NOTARY_PROFILE=` to skip notarization).
 
-Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packaging/arch/` (PKGBUILD), `packaging/macos/` (`.pkg`, launchd) and `packaging/systemd/` (units, sysusers, tmpfiles; shared by `.deb` and Arch).
+Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packaging/arch/` (PKGBUILD), `packaging/macos/` (`.pkg` with the choices Agent and Server, launchd) and `packaging/systemd/` (units, sysusers, tmpfiles; shared by `.deb` and Arch).
 
 | Target | Command | Output |
 |---|---|---|
@@ -22,7 +22,7 @@ Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packag
 | Debian, in Lima | `packaging/debian/build-lima.sh [amd64] [arm64]` – in the Lima instance `debian` (Debian 13, aarch64) | `dist/skytender_<ver>-1_{amd64,arm64}.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` on an Arch machine (makepkg, builds from the source tree, runs the tests) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
 | Arch, on the Mac | `packaging/arch/build-lima.sh [x86_64] [aarch64]` – in the Lima instance `archlinux` (Arch Linux ARM) | `dist/skytender-<ver>-1-{x86_64,aarch64}.pkg.tar.zst` |
-| macOS | `packaging/macos/build-pkg.sh` (universal arm64 + x86_64) | `dist/skytender-<ver>.pkg` |
+| macOS | `packaging/macos/build-pkg.sh` (universal arm64 + x86_64) | `dist/skytender-<ver>.pkg` and the uninstaller `dist/skytender-uninstall-<ver>.pkg` |
 
 All scripts except `packaging/arch/build.sh` write a `.sha256` next to the package.
 
@@ -88,18 +88,64 @@ It aborts if there's a profile but no identity, and also if Apple rejects the no
 - The binary is signed with the **hardened runtime** and a timestamp, and notarized. With this stable signature macOS keeps Full Disk Access across updates.
 - **Package downloaded (e.g. from a GitHub release):** on double-click Gatekeeper checks the signature of the `.pkg`, not of the binary. If there's a "Developer ID Installer" identity in the keychain, the script signs the package with it, notarizes it and staples the ticket (`stapler`). With several identities, set `SKYTENDER_SIGN_PKG="Developer ID Installer: …"`.
 - **Without an installer certificate** the `.pkg` stays unsigned. Gatekeeper then blocks a downloaded package ("Apple could not verify …"). You can still install it with `sudo installer -pkg skytender-<ver>.pkg -target /`: the command-line `installer` doesn't run a Gatekeeper check.
-- **Installer window:** the script wraps the payload with `productbuild`, which adds the Skytender mark as the window's background, a welcome page and a closing page with the next steps (Full Disk Access, pairing, rclone for root). These live in `packaging/macos/resources/`; after changing the mark, regenerate `background.tiff` with `packaging/macos/resources/render-background.sh` (headless Chrome).
+### macOS installer and uninstaller
+
+`build-pkg.sh` builds two product archives with `productbuild`, both signed and notarized like
+above. Their pages, background (the Skytender mark) and choices live in
+`packaging/macos/resources/` and `packaging/macos/uninstaller/`; after changing the mark,
+regenerate `background.tiff` with `packaging/macos/resources/render-background.sh` (headless
+Chrome).
+
+**`skytender-<ver>.pkg`** has three component packages, one per choice on the Installation Type
+page (scripts in `packaging/macos/scripts/{core,agent,server}/`):
+
+| Choice | Component | Default | Scripts |
+|---|---|---|---|
+| Skytender command | `skytender-core.pkg` (`de.skytender.pkg`): command, docs, `uninstall.sh`, server plist template | always | stop agent and server before the update; migrate a cbackup installation; start agent and server again where they are set up (`server prepare` hands earlier root-run server data to `_skytender`) |
+| Agent | `skytender-agent.pkg` (`de.skytender.agent.pkg`): agent plist | on, off when updating a Mac that only runs the server | `agent init` if there's no `agent.toml`, start, show the pairing code |
+| Server | `skytender-server.pkg` (`de.skytender.server.pkg`): no files | off, greyed out on a Mac that is a server | dialogs in the logged-in user's session (role, fleet name, fleet bundle via file dialog, passphrase, active server's address), then `skytender server setup`; the admin password is shown in a dialog and kept out of `/var/log/install.log` |
+
+**`skytender-uninstall-<ver>.pkg`** installs no files. Its choices **Remove agent** and
+**Remove server** are ticked for what is installed; **Also delete configuration and data** is
+off, is greyed out while nothing is to be removed and asks once more in a dialog before
+deleting. Each choice leaves a flag; a last component runs `uninstall.sh` (packaged with it)
+with `--agent`, `--server` and `--purge` accordingly. Once neither agent nor server is left,
+`uninstall.sh` also removes the command and the package receipts.
+
+**Command line:** `sudo installer -pkg …` uses the default choices and never shows dialogs, so
+it installs the command and the agent; set up a server afterwards with `sudo skytender server
+setup`. Other choices come from a choice file, e.g. a Mac without the agent:
+
+```bash
+cat > no-agent.xml <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><array><dict>
+  <key>choiceIdentifier</key><string>agent</string>
+  <key>choiceAttribute</key><string>selected</string>
+  <key>attributeSetting</key><integer>0</integer>
+</dict></array></plist>
+EOF
+sudo installer -pkg skytender-<ver>.pkg -target / -applyChoiceChangesXML no-agent.xml
+```
+
+The uninstaller's choice identifiers are `agent`, `server` and `purge`; without a choice file
+it removes whatever is installed and keeps the data. `uninstall.sh` does the same directly:
+`sudo /usr/local/share/skytender/uninstall.sh [--agent | --server] [--purge]`.
+
+To see which choices a package would use on this Mac:
+`installer -pkg skytender-<ver>.pkg -target / -showChoicesXML`.
 
 ## What the packages do
 
 | | Linux (.deb / Arch) | macOS (.pkg) |
 |---|---|---|
 | Binary | `/usr/bin/skytender` | `/usr/local/bin/skytender` |
-| Agent | set up (`/etc/skytender/agent.toml`, node ID) and started (`skytender-agent.service`, root) | set up (`/Library/Application Support/skytender/agent.toml`) and started (`de.skytender.agent`, root) |
+| Agent | set up (`/etc/skytender/agent.toml`, node ID) and started (`skytender-agent.service`, root) | choice "Agent" (on by default): set up (`/Library/Application Support/skytender/agent.toml`) and started (`de.skytender.agent`, root) |
 | Pairing code | shown in the install output; `sudo skytender agent pairing-code` | same |
-| Server | unit `skytender-server.service` as system user **`skytender`**, only starts after `server init`/`import-bundle` | plist in `/usr/local/share/skytender/`, copy it to `/Library/LaunchDaemons` only if needed |
-| Upgrade | restarts running services | stops and restarts the agent |
-| Removal | stops services; **configuration, repo passwords and data are kept** | `sudo /usr/local/share/skytender/uninstall.sh` (`--purge` also deletes data) |
+| Server | unit `skytender-server.service` as system user **`skytender`** (created by the package), off until `sudo skytender server setup` | choice "Server" (off by default) asks in dialogs and runs `server setup`; or later `sudo skytender server setup`. It creates the system user **`_skytender`** (alias `skytender`) and installs the launchd job ([details](../docs/ROLLOUT.md#server-or-standby-on-a-mac)) |
+| Upgrade | restarts running services | stops and restarts the agent and the server where they are set up (the server's plist in `/Library/LaunchDaemons` is replaced); [details](../docs/ROLLOUT.md#updates-on-a-mac) |
+| Removal | stops services; **configuration, repo passwords and data are kept** | `skytender-uninstall-<ver>.pkg` (choices: Remove agent, Remove server, Also delete configuration and data) or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server] [--purge]`; data is kept unless purged, and the command goes once neither agent nor server is left ([details](../docs/ROLLOUT.md#removing-agent-or-server-from-a-mac)) |
 
 ### Upgrading from cbackup
 
@@ -121,9 +167,13 @@ Afterwards:
 ## Setting up the server
 
 ```bash
-sudo -u skytender skytender server init --data /var/lib/skytender-server --name home   # Linux
-sudo systemctl enable --now skytender-server
+sudo skytender server setup --name home      # Linux and macOS
 ```
+
+`setup` makes sure the system user exists (macOS: creates `_skytender`), creates the fleet in
+the data directory, gives the directory to that user and starts the service (systemd or launchd)
+at every boot. On a machine that is already set up it only restarts the server. On a Mac the
+installer's **Server** choice runs it for you (see [macOS installer and uninstaller](#macos-installer-and-uninstaller)).
 
 - **Web UI:** `https://<server>:8443`. The certificate comes from your own fleet CA: import `/ca.pem` as trusted or accept the warning once.
 - **Server API for a standby:** port 8444 (mTLS, fleet certificates only).
@@ -133,11 +183,10 @@ sudo systemctl enable --now skytender-server
 ### Standby (second server)
 
 ```bash
-sudo -u skytender skytender server import-bundle fleet.stbundle --data /var/lib/skytender-server --standby <active-server>:8444
-sudo systemctl enable --now skytender-server
+sudo skytender server setup --import fleet.stbundle --standby <active-server>:8444
 ```
 
-If the active server fails: standby UI → Settings → **Promote**. If the old server comes back, it demotes itself. **Migration:** `import-bundle` without `--standby` on the new machine (epoch + 1), then shut down the old one.
+If the active server fails: standby UI → Settings → **Promote**. If the old server comes back, it demotes itself. **Migration:** `setup --import` without `--standby` on the new machine (epoch + 1), then shut down the old one.
 
 ## Requirements on every node
 
@@ -158,7 +207,8 @@ If the active server fails: standby UI → Settings → **Promote**. If the old 
 | `skytender agent run-now prune:<target>` / `check:` / `verify:` | manual maintenance |
 | `skytender agent pairing-code` / `unpair` | pair / unpair (stop the agent first) |
 | `skytender agent events [--since N]` / `reload` | event buffer / reload configuration |
-| `skytender server init` / `run` / `set-password` | set up the server, run it, change the admin password |
+| `sudo skytender server setup [--import F [--standby H:8444]]` | make this machine a server (or standby) and start it |
+| `skytender server init` / `run` / `set-password` | create a fleet by hand, run the server, change the admin password |
 | `skytender server export-bundle --out F [--no-db]` / `import-bundle F [--standby H:8444] [--ca-only]` | migration, standby, rebuild from the agents |
 | `skytender server promote` | make a standby/demoted server active (stop the server first) |
 | `skytender server emergency-kit --out F` / `skytender kit open F [--out DIR]` | create the emergency kit / open it without a server |

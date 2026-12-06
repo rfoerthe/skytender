@@ -1,0 +1,38 @@
+#!/bin/sh
+# Skytender – command (always installed). Moves a cbackup installation to the new names and
+# restarts what preinstall stopped: the agent and the server, where they are set up. The
+# "Agent" and "Server" choices of the installer follow with their own scripts.
+SRV_PLIST=/Library/LaunchDaemons/de.skytender.server.plist
+AGENT_PLIST=/Library/LaunchDaemons/de.skytender.agent.plist
+
+# Former name cbackup: remove its launchd jobs and binary, move configuration and data
+server=
+if [ -d "/Library/Application Support/cbackup" ] || [ -d "/Library/Application Support/cbackup-server" ]; then
+    for l in de.cbackup.agent de.cbackup.server; do launchctl bootout "system/$l" 2>/dev/null || true; done
+    [ -f /Library/LaunchDaemons/de.cbackup.server.plist ] && server=1
+    rm -f /Library/LaunchDaemons/de.cbackup.agent.plist /Library/LaunchDaemons/de.cbackup.server.plist /usr/local/bin/cbackup
+    rm -rf /usr/local/share/cbackup
+    pkgutil --forget de.cbackup.pkg >/dev/null 2>&1 || true
+    /usr/local/bin/skytender migrate-legacy
+    echo "skytender: migrated from cbackup; pairing and configuration were kept."
+    echo "skytender: grant Full Disk Access to /usr/local/bin/skytender again (System Settings → Privacy & Security),"
+    echo "           then remove the old cbackup entry there."
+fi
+[ -f "$SRV_PLIST" ] && server=1
+
+mkdir -p /Library/Logs/skytender
+# Agent installed earlier: start it again even if the "Agent" choice is off this time
+if [ -f "$AGENT_PLIST" ]; then
+    launchctl bootstrap system "$AGENT_PLIST" 2>/dev/null || launchctl kickstart -k system/de.skytender.agent 2>/dev/null || true
+fi
+# Server: only where it was set up. `server prepare` makes sure the system user _skytender
+# exists and owns the data and log (servers set up with earlier packages ran as root). The
+# plist comes from the package (preinstall stopped the running server), so it is replaced like
+# the agent's.
+if [ -n "$server" ]; then
+    /usr/local/bin/skytender server prepare || echo "skytender: preparing the server failed" >&2
+    install -m644 /usr/local/share/skytender/de.skytender.server.plist "$SRV_PLIST"
+    launchctl bootstrap system "$SRV_PLIST" 2>/dev/null || launchctl kickstart -k system/de.skytender.server 2>/dev/null || true
+    echo "skytender: server restarted"
+fi
+exit 0

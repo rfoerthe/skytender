@@ -186,7 +186,7 @@ On a Mac, `./build-all.sh` builds all packages at once; individually:
 |---|---|---|
 | Debian/Ubuntu | `packaging/debian/build-local.sh [amd64\|arm64]` (Linux or macOS; both if omitted) or `packaging/debian/build-lima.sh` (both, in Lima) | `dist/skytender_<ver>-1_<arch>.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` (on Arch) or `packaging/arch/build-lima.sh` (x86_64 and aarch64, in Lima) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
-| macOS | `packaging/macos/build-pkg.sh` (with a Developer ID: see [packaging/README.md](packaging/README.md)) | `dist/skytender-<ver>.pkg` |
+| macOS | `packaging/macos/build-pkg.sh` (with a Developer ID: see [packaging/README.md](packaging/README.md)) | `dist/skytender-<ver>.pkg`, `dist/skytender-uninstall-<ver>.pkg` |
 
 ### Installing the agent
 
@@ -199,20 +199,40 @@ sudo installer -pkg skytender-<ver>.pkg -target /      # macOS (then grant Full 
 The package sets up the agent, starts it and shows the **pairing code**. You can get it
 again later with `sudo skytender agent pairing-code`.
 
+On a Mac you can also double-click the `.pkg`: its Installation Type page offers **Agent**
+(on by default) and **Server** (off), so one Mac can be agent, server or both. With Server
+ticked, dialogs ask for a new fleet, a standby (with a fleet bundle picked in a file dialog) or
+taking over from the active server. See [Skytender on macOS](docs/ROLLOUT.md#skytender-on-macos).
+
 Coming from cbackup (up to 0.4.0)? The package migrates the installation in place, pairings
 included; see [Upgrading from cbackup](packaging/README.md#upgrading-from-cbackup).
 
 ### Setting up the server
 
 ```bash
-sudo -u skytender skytender server init --data /var/lib/skytender-server --name home
-sudo systemctl enable --now skytender-server
+sudo skytender server setup --name home
 ```
+
+This creates the fleet, hands the data directory to the server's system user (Linux:
+`skytender`, created by the package; macOS: `_skytender`, created by `setup`) and starts the
+service at every boot. A standby is set up the same way from a fleet bundle:
+`sudo skytender server setup --import fleet.stbundle --standby <server>:8444`. On a Mac the
+installer can do this too, see [Server or standby on a Mac](docs/ROLLOUT.md#server-or-standby-on-a-mac).
 
 Then open `https://<server>:8443`, log in with the admin password shown, and pair the
 agents listed under "Awaiting approval" using their code. [docs/ROLLOUT.md](docs/ROLLOUT.md)
 describes the full procedure: Linux server first, then the VMs, then the MacBooks, plus the
 standby, a staggered initial backup for large laptops, the emergency kit and updates.
+
+### Removing
+
+| System | Command | Kept |
+|---|---|---|
+| Debian/Ubuntu | `sudo apt remove skytender` | configuration, repo passwords, server data (also with `apt purge`; to delete them: `/etc/skytender`, `/var/lib/skytender*`) |
+| Arch | `sudo pacman -R skytender` | the same |
+| macOS | double-click `skytender-uninstall-<ver>.pkg` and choose Remove agent, Remove server or both, or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server]` | configuration, repo passwords, server data, unless "Also delete configuration and data" (`--purge`) is ticked |
+
+Details for macOS: [Removing agent or server from a Mac](docs/ROLLOUT.md#removing-agent-or-server-from-a-mac).
 
 ## Command line
 
@@ -233,6 +253,8 @@ skytender agent restore <target> <snapshot> <path>… [--to DIR] [--overwrite ne
 skytender agent pairing-code | unpair    pair / remove pairing
 skytender agent events [--since N] [-n 100] | reload
 
+skytender server setup [--name N] [--import F [--standby HOST:8444] [--ca-only]]
+                                       as root: make this machine a server and start it
 skytender server init [--name N]         new fleet: CA, certificates, database, admin password
 skytender server run [--listen …] [--api-listen …]
 skytender server set-password            change the admin password (reads from stdin)
@@ -247,7 +269,8 @@ skytender kit open F [--out DIR]         open the emergency kit without a server
 By default the agent configuration lives in `/etc/skytender/agent.toml` or
 `/Library/Application Support/skytender/agent.toml`. `--config`/`SKYTENDER_CONFIG` and
 `--data`/`SKYTENDER_SERVER_DATA` point elsewhere. Passphrases for the bundle and kit come from
-`SKYTENDER_PASSPHRASE` or from stdin.
+`SKYTENDER_PASSPHRASE` or from stdin. Typed at a terminal, passphrases and the admin password
+aren't shown, and new ones are asked twice; piped in, one line is read.
 
 ## Data
 
@@ -265,7 +288,7 @@ Agent (Linux: /etc/skytender, /var/lib/skytender · macOS: /Library/Application 
     ├── identity/            key, certificate, fleet CA, pairing code
     └── restic-cache/
 
-Server (Linux: /var/lib/skytender-server, user skytender · macOS: /Library/Application Support/skytender-server)
+Server (Linux: /var/lib/skytender-server, user skytender · macOS: /Library/Application Support/skytender-server, user _skytender)
 ├── fleet/                   CA key, certificates, vault key (0600)
 ├── server.db                Nodes, Targets, Sources, Plans, history, alerts, encrypted secrets
 └── role.json                active · standby · demoted

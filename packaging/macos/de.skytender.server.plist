@@ -2,13 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>SKYTENDER_SERVER_DATA</key>
-		<string>/Library/Application Support/skytender-server</string>
-	</dict>
-	<key>KeepAlive</key>
-	<true/>
 	<key>Label</key>
 	<string>de.skytender.server</string>
 	<key>ProgramArguments</key>
@@ -21,13 +14,31 @@
 		<string>--api-listen</string>
 		<string>0.0.0.0:8444</string>
 	</array>
+	<!-- System user created by the package (alias skytender); the agent runs as root -->
+	<key>UserName</key>
+	<string>_skytender</string>
+	<key>GroupName</key>
+	<string>_skytender</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SKYTENDER_SERVER_DATA</key>
+		<string>/Library/Application Support/skytender-server</string>
+		<key>HOME</key>
+		<string>/Library/Application Support/skytender-server</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>Umask</key>
+	<integer>63</integer>
 	<key>StandardErrorPath</key>
 	<string>/Library/Logs/skytender/server.log</string>
 	<key>StandardOutPath</key>
 	<string>/Library/Logs/skytender/server.log</string>
-	<key>Umask</key>
-	<integer>63</integer>
 </dict>
 </plist>

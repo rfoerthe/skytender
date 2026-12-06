@@ -12,6 +12,7 @@ skytender-proto.workspace = true
 skytender-server.workspace = true
 chrono.workspace = true
 clap.workspace = true
+rpassword.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

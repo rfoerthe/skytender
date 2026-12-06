@@ -16,13 +16,14 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 <h1>Skytender</h1>
 <p>Centrally managed restic backups for macOS and Linux on your LAN. The agent backs up this Mac
 to the cloud on its own; the Skytender server schedules and monitors it.</p>
-<p>This package installs:</p>
+<p>On the next page you choose what this Mac does:</p>
 <ul>
-<li>the <code>skytender</code> command in <code>/usr/local/bin</code>,</li>
-<li>the agent, which runs as root (<code>de.skytender.agent</code>). It is set up and started right away,</li>
-<li>the server's launchd job in <code>/usr/local/share/skytender/</code>. It stays off unless you
-copy it to <code>/Library/LaunchDaemons</code> on the Mac that runs the server.</li>
+<li><b>Agent</b> (on by default): backs up this Mac. It runs as root and is set up and started right away.</li>
+<li><b>Server</b>: the web UI that manages all agents. During the installation a few dialogs ask
+whether this Mac starts a new fleet, becomes a standby of an existing server (you pick its fleet
+bundle) or takes over from the active server. It runs as the hidden system user <code>_skytender</code>.</li>
 </ul>
+<p>The <code>skytender</code> command in <code>/usr/local/bin</code> is always installed.</p>
 <p>The agent needs restic and rclone: <code>brew install restic rclone</code>.</p>
 <p>Installing over an older version keeps the configuration, the pairing and the repo passwords.</p>
 </body>

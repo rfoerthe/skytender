@@ -1,0 +1,56 @@
+#!/bin/bash
+# Skytender uninstaller, last component: removes what the ticked choices name, with uninstall.sh
+# (it comes with this script). Before deleting data it asks in a dialog, if a user is logged in;
+# a command-line installation has chosen --purge explicitly and isn't asked.
+FLAGS=/var/run/skytender-uninstall
+here=$(cd "$(dirname "$0")" && pwd)
+args=()
+[ -e "$FLAGS/agent" ] && args+=(--agent)
+[ -e "$FLAGS/server" ] && args+=(--server)
+purge=
+[ -e "$FLAGS/purge" ] && purge=1
+rm -rf "$FLAGS"
+
+if [ ${#args[@]} = 0 ]; then
+    # Nothing ticked: only a command left behind without agent and server is removed
+    if [ -f /Library/LaunchDaemons/de.skytender.agent.plist ] || [ -f /Library/LaunchDaemons/de.skytender.server.plist ]; then
+        echo "skytender: nothing selected, nothing removed"
+        exit 0
+    fi
+fi
+
+if [ -n "$purge" ]; then
+    user=$(stat -f %Su /dev/console 2>/dev/null)
+    if [ -z "${COMMAND_LINE_INSTALL:-}" ] && [ -n "$user" ] && [ "$user" != root ] && [ "$user" != loginwindow ]; then
+        what=
+        for a in "${args[@]}"; do
+            case "$a" in
+                --agent) what="$what
+• the agent's configuration and repo passwords" ;;
+                --server) what="$what
+• the server's data: fleet CA, database, admin password" ;;
+            esac
+        done
+        [ ${#args[@]} = 0 ] && what="
+• the agent's configuration and repo passwords
+• the server's data: fleet CA, database, admin password"
+        msg="Delete for good?$what
+
+Without the emergency kit the backups can no longer be read, and without a fleet bundle the agents must be paired again. Keep them unless you have both stored safely."
+        answer=$(launchctl asuser "$(id -u "$user")" sudo -u "$user" /usr/bin/osascript - "$msg" 2>/dev/null <<'AS'
+on run argv
+    activate
+    set d to display dialog (item 1 of argv) with title "Uninstall Skytender" buttons {"Delete", "Keep data"} default button "Keep data" with icon caution
+    return button returned of d
+end run
+AS
+)
+        if [ "$answer" != "Delete" ]; then
+            purge=
+            echo "skytender: data kept (not confirmed)"
+        fi
+    fi
+fi
+[ -n "$purge" ] && args+=(--purge)
+"$here/uninstall.sh" "${args[@]}" | sed 's/^/skytender: /'
+exit 0

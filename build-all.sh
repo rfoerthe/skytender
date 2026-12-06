@@ -40,8 +40,8 @@ run() {
 for p in "${parts[@]}"; do
     case "$p" in
         macos)
-            if [ -e "dist/skytender-$version.pkg" ] && [ ${#force[@]} -eq 0 ]; then
-                echo "Skipping macOS: dist/skytender-$version.pkg already exists (use -f to rebuild)"
+            if [ -e "dist/skytender-$version.pkg" ] && [ -e "dist/skytender-uninstall-$version.pkg" ] && [ ${#force[@]} -eq 0 ]; then
+                echo "Skipping macOS: dist/skytender-$version.pkg and its uninstaller already exist (use -f to rebuild)"
                 skipped+=(macOS)
             else
                 run macOS packaging/macos/build-pkg.sh
