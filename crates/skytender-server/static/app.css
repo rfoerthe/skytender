@@ -120,9 +120,15 @@ tr.error-row td { color: var(--err-ink); }
 tr.detail-row td { color: var(--muted); }
 tr:has(+ tr.error-row) > td, tr:has(+ tr.detail-row) > td { border-bottom-color: transparent; }
 td.right, th.right, .right { text-align: right; }
+td.nowrap { white-space: nowrap; }
 tr.middle > td { vertical-align: middle; }
 td.actions-cell { white-space: nowrap; text-align: right; vertical-align: middle; }
 td.actions-cell > * + * { margin-left: var(--s1); }
+/* Row actions that move onto a second line when the table is narrow (Plans on the node page
+   next to the Events column) instead of pushing the table out of its column. */
+td.actions-cell.wrap { white-space: normal; }
+td.actions-cell.wrap > .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--s1); }
+td.actions-cell.wrap > .acts > * { flex: none; white-space: nowrap; }
 
 /* ------------------------------------------------------------ Text & status */
 .muted { color: var(--muted); font-size: var(--fs-sm); }
