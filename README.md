@@ -162,7 +162,7 @@ Background is in [PLAN.md](PLAN.md); the results of the individual phases are in
 ### Prerequisites
 
 - macOS (Apple Silicon or Intel), Debian/Ubuntu, or Arch/EndeavourOS with systemd
-- **restic ≥ 0.17** and **rclone** on every Node. Debian 12 and Ubuntu 24.04 ship versions that are too old; [docs/ROLLOUT.md](docs/ROLLOUT.md) lists where to get newer ones.
+- **restic ≥ 0.17** and a current **rclone** on every Node. How to install them on Arch, macOS, Debian ≥ 12 and Ubuntu ≥ 24.04 (whose packages are too old) is described in [Installing restic and rclone](docs/ROLLOUT.md#installing-restic-and-rclone).
 - A shared subnet with mDNS (UDP 5353). Open ports:
   - 7443/tcp on every Node (agent)
   - 8443/tcp on the server (web UI)
