@@ -12,13 +12,7 @@ Order per the plan: **Linux server → VM host and VMs → MacBooks**, with the 
 | Arch/EndeavourOS | `packaging/arch/build.sh` on Arch, on the Mac `packaging/arch/build-lima.sh` (Lima VM, x86_64 + aarch64) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
 | macOS | `SKYTENDER_SIGN_APP="Developer ID Application: …" SKYTENDER_NOTARY_PROFILE=… packaging/macos/build-pkg.sh` | `dist/skytender-<ver>.pkg` (universal) |
 
-**restic ≥ 0.17 and rclone with Internxt support on every node.** Skytender aborts with an older restic, and the server reports it as an alarm.
-
-| System | restic | rclone |
-|---|---|---|
-| Arch/EndeavourOS | `pacman -S restic rclone` (up to date) | same |
-| Debian 12 / Ubuntu 24.04 | package version too old (0.14/0.16) → official binary from github.com/restic/restic/releases (`restic_<ver>_linux_amd64.bz2`, verify the checksum) to `/usr/local/bin/restic` | package version too old for Internxt → official `.deb` from rclone.org/downloads |
-| macOS | `brew install restic rclone` | same |
+**restic ≥ 0.17 and rclone with Internxt support on every node**, see [Installing restic and rclone](#installing-restic-and-rclone) below.
 
 **Network:** one subnet, mDNS (UDP 5353) allowed. Required inbound ports:
 - on every node **7443/tcp** (agent API)
@@ -27,6 +21,64 @@ Order per the plan: **Linux server → VM host and VMs → MacBooks**, with the 
 VMs need *bridged networking*, not NAT.
 
 **Cloud assignment** (phase 0): pCloud and Internxt daily, kDrive weekly, `connections = 16`.
+
+### Installing restic and rclone
+
+Every node (and the server, which renews OAuth tokens with rclone) needs **restic ≥ 0.17** and a **current rclone** – the Internxt backend only exists in recent releases. With an older restic, Skytender aborts and the server raises the "restic too old" alarm.
+
+| System | restic | rclone |
+|---|---|---|
+| Arch/EndeavourOS | `sudo pacman -S restic rclone` (packages are current) | same |
+| macOS | `brew install restic rclone` | same |
+| Debian ≥ 12, Ubuntu ≥ 24.04 | official binary, see below | official `.deb`, see below |
+
+The agent looks for both programs in `PATH` and then in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. A different location can be set with `restic = "…"` / `rclone = "…"` in the `[agent]` section of `agent.toml`.
+
+#### Debian ≥ 12 and Ubuntu ≥ 24.04
+
+The distribution packages are too old: Debian 12 ships restic 0.14, Ubuntu 24.04 restic 0.16, and the rclone packages (1.60) are too old for Internxt. So install the official builds from the restic and rclone projects. The commands below work on `amd64` and `arm64`, always fetch the latest release and verify its SHA-256 checksum.
+
+Tools needed for the download:
+
+```bash
+sudo apt install curl bzip2 ca-certificates
+```
+
+**restic** – official binary from [github.com/restic/restic/releases](https://github.com/restic/restic/releases) to `/usr/local/bin/restic`:
+
+```bash
+sudo apt remove restic   # if the distribution package is installed
+ARCH=$(dpkg --print-architecture)
+VER=$(curl -fsSL https://api.github.com/repos/restic/restic/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
+cd "$(mktemp -d)"
+curl -fsSLO "https://github.com/restic/restic/releases/download/v${VER}/restic_${VER}_linux_${ARCH}.bz2"
+curl -fsSLO "https://github.com/restic/restic/releases/download/v${VER}/SHA256SUMS"
+grep " restic_${VER}_linux_${ARCH}.bz2\$" SHA256SUMS | sha256sum -c -
+bunzip2 "restic_${VER}_linux_${ARCH}.bz2"
+sudo install -m 0755 "restic_${VER}_linux_${ARCH}" /usr/local/bin/restic
+restic version
+```
+
+Later updates: `sudo restic self-update` (the official binary downloads the new release and checks its signature).
+
+> Newer releases (e.g. Debian 13) may already ship restic ≥ 0.17: if `apt-cache policy restic` shows such a candidate, `sudo apt install restic` is enough.
+
+**rclone** – official `.deb` from [rclone.org/downloads](https://rclone.org/downloads/). It replaces the distribution package of the same name, and `apt upgrade` won't downgrade it later:
+
+```bash
+ARCH=$(dpkg --print-architecture)
+VER=$(curl -fsSL https://downloads.rclone.org/version.txt | sed 's/^rclone v//')
+cd "$(mktemp -d)"
+curl -fsSLO "https://downloads.rclone.org/v${VER}/rclone-v${VER}-linux-${ARCH}.deb"
+curl -fsSLO "https://downloads.rclone.org/v${VER}/SHA256SUMS"
+grep " rclone-v${VER}-linux-${ARCH}.deb\$" SHA256SUMS | sha256sum -c -
+sudo apt install "./rclone-v${VER}-linux-${ARCH}.deb"
+rclone version
+```
+
+Later updates: run the same commands again.
+
+Then check on the node that Skytender finds both programs in the right version: `sudo skytender agent check`.
 
 ## 1. Linux server (active server + agent)
 
