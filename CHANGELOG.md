@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format is based on
   dashboard refreshes every 10 s and wiped a pairing code being typed, and the empty field
   then blocked “Pair” without a visible error. The refresh now waits while a text field on
   the dashboard has focus or holds text.
+- Restore: a custom destination typed into the restore form was ignored, and the files
+  restored to a new folder in the agent's restore directory instead, unless the “custom
+  destination” option was selected as well. A typed path now always counts, typing selects
+  the option, and choosing the default empties the field.
 
 ## [1.0.0] - 2026-12-06
 

@@ -2513,6 +2513,22 @@ async fn browse_page(
     })
 }
 
+/// The destination of a restore from the browse form: `None` = a new folder in the agent's
+/// restore directory. A path typed into the field counts even when the "custom" radio isn't
+/// selected: the form's script ties the two together and clears the field when "default" is
+/// picked, so a non-empty field without "custom" means the script didn't run (or the browser
+/// restored the field) – dropping the path would silently restore somewhere else.
+fn restore_destination(mode: &str, dest: &str) -> Result<Option<String>, &'static str> {
+    let dest = dest.trim();
+    if mode != "custom" && dest.is_empty() {
+        return Ok(None);
+    }
+    if !dest.starts_with('/') {
+        return Err("Custom destination path must be absolute");
+    }
+    Ok(Some(dest.to_string()))
+}
+
 async fn restore_submit(
     AxState(st): AxState<State>,
     Path((id, target, snap)): Path<(String, String, String)>,
@@ -2525,14 +2541,9 @@ async fn restore_submit(
     if include.is_empty() {
         return Ok(back(&back_to, None, Some("Nothing selected")));
     }
-    let destination = if get("dest_mode") == "custom" {
-        let d = get("dest");
-        if !d.starts_with('/') {
-            return Ok(back(&back_to, None, Some("Custom destination path must be absolute")));
-        }
-        Some(d)
-    } else {
-        None
+    let destination = match restore_destination(&get("dest_mode"), &get("dest")) {
+        Ok(d) => d,
+        Err(msg) => return Ok(back(&back_to, None, Some(msg))),
     };
     let req = RestoreRequest { target, snapshot: snap, include, destination, overwrite: get("overwrite") };
     let path = format!("/nodes/{id}");
@@ -2625,6 +2636,20 @@ async fn settings_kit(AxState(st): AxState<State>, Form(f): Form<SecretForm>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_destination_honours_a_typed_path() {
+        assert_eq!(restore_destination("default", ""), Ok(None));
+        assert_eq!(restore_destination("default", "  "), Ok(None));
+        assert_eq!(restore_destination("custom", "/home/me/restore"), Ok(Some("/home/me/restore".into())));
+        assert_eq!(restore_destination("custom", " / "), Ok(Some("/".into())));
+        // Typed, but the radio was left on "default": the path still wins.
+        assert_eq!(restore_destination("default", "/Users/me/tmp/restore"), Ok(Some("/Users/me/tmp/restore".into())));
+        assert_eq!(restore_destination("", "/srv/r"), Ok(Some("/srv/r".into())));
+        assert!(restore_destination("custom", "").is_err());
+        assert!(restore_destination("custom", "relative/path").is_err());
+        assert!(restore_destination("default", "relative/path").is_err());
+    }
 
     fn node(id: &str) -> SimpleNode {
         SimpleNode {

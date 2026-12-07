@@ -250,6 +250,24 @@
     box?.querySelectorAll('[data-option]').forEach((el) => { el.hidden = el.dataset.option !== sel.value; });
   });
 
+  // ---------------------------------------------------------------- Restore destination
+  // The browse form's "custom destination" radio and its path field <input data-restore-dest>
+  // stay in step: typing a path selects "custom", picking "default" empties the field (the
+  // server treats any typed path as the destination), picking "custom" focuses it.
+  document.addEventListener('input', (e) => {
+    if (!e.target.matches?.('[data-restore-dest]')) return;
+    const custom = e.target.form?.querySelector('input[name="dest_mode"][value="custom"]');
+    if (custom && e.target.value.trim()) custom.checked = true;
+  });
+  document.addEventListener('change', (e) => {
+    const r = e.target;
+    if (!(r instanceof HTMLInputElement) || r.name !== 'dest_mode') return;
+    const dest = r.form?.querySelector('[data-restore-dest]');
+    if (!dest) return;
+    if (r.value === 'custom') dest.focus();
+    else dest.value = '';
+  });
+
   // ---------------------------------------------------------------- Repo URL preview
   // The target form's <p data-repo-url> shows the restic repository a node gets
   // (rclone:<remote>:<base path>/<node ID>) once name, remote and base path are all filled
