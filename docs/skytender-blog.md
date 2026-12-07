@@ -331,7 +331,7 @@ Packages are available for **Debian/Ubuntu** (amd64, arm64), **Arch/EndeavourOS*
 
 ```bash
 # 1. Install the agent on every node – it then shows the pairing code
-sudo apt install ./skytender_1.0.0-1_amd64.deb
+sudo apt install ./skytender_1.0.1-1_amd64.deb
 
 # 2. Set up the server: creates the fleet and starts the service
 sudo skytender server setup --name home
