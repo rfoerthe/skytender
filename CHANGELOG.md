@@ -6,15 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-07
+
+### Summary
+Two fixes in the web UI: pairing a node on the dashboard no longer loses the code while it
+is being typed, and a restore goes to the custom destination typed into the form. Only the
+server changed, so it is enough to update the machines that run a server; agents of 0.9.0
+and 1.0.0 keep working with a 1.0.1 server.
+
 ### Fixed
-- Dashboard: pairing a node under “Awaiting approval” could silently do nothing. The
-  dashboard refreshes every 10 s and wiped a pairing code being typed, and the empty field
-  then blocked “Pair” without a visible error. The refresh now waits while a text field on
-  the dashboard has focus or holds text.
-- Restore: a custom destination typed into the restore form was ignored, and the files
-  restored to a new folder in the agent's restore directory instead, unless the “custom
-  destination” option was selected as well. A typed path now always counts, typing selects
-  the option, and choosing the default empties the field.
+- **Dashboard: the pairing code is kept while it is being typed:** pairing a node under
+  “Awaiting approval” could silently do nothing. The dashboard refreshes every 10 s and wiped
+  a pairing code being typed, and the empty field then blocked “Pair” without a visible
+  error. The refresh now waits while a text field on the dashboard has focus or holds text.
+- **Restore: a typed custom destination is no longer dropped:** a custom destination typed
+  into the restore form was ignored, and the files restored to a new folder in the agent's
+  restore directory instead, unless the “custom destination” option was selected as well. A
+  typed path now always counts, typing selects the option, and choosing the default empties
+  the field.
 
 ## [1.0.0] - 2026-12-06
 
@@ -310,7 +319,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/rfoerthe/skytender/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/rfoerthe/skytender/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/rfoerthe/skytender/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/rfoerthe/skytender/compare/v0.7.0...v0.8.0
