@@ -57,6 +57,7 @@ is down or the laptop is on the road.
 - Laptop conditions: AC power only, minimum battery level, delay after wake. While a backup runs on AC power, the agent keeps the Mac awake.
 - Bandwidth rules per Plan and time of day, one restic run per repo, failed runs are retried.
 - A running backup can be stopped (web UI or `skytender agent cancel`). The agent then removes the data that backup had uploaded from the Target, so nothing is left behind; a stopped run is not retried, the Plan waits for its next regular run.
+- restic reaches rclone through a private Unix socket (`rclone serve restic`), which is several times faster than a pipe for some cloud backends (filen).
 - The agent creates repos itself on the first run, including a random password (file mode 0600). It cleans up stale locks and removes a local restic cache left broken by a crash (restic rebuilds it from the repo).
 - Job history with amount of data uploaded, throughput in Mbit/s and retries. This lets you spot unreliable cloud Targets.
 - Can also run entirely without a server (Targets, Sources and Plans in `agent.toml`).

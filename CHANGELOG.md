@@ -19,6 +19,19 @@ All notable changes to this project are documented here. The format is based on
   rest. Agent API: `POST /v1/jobs/{id}/cancel` (role server). Update the server before the
   agents: an older server can't read the new status.
 
+### Changed
+- **Faster uploads to some rclone remotes:** the agent no longer lets restic start rclone
+  itself and talk to it through a pipe. For each restic call it now runs `rclone serve
+  restic` on a private Unix socket in its state directory (`tmp/`) and points restic at it
+  (`rest:http+unix://…`). Some rclone backends are much slower when data arrives through a
+  pipe: on a filen target restic went from about 22 to 229 Mbit/s with 16 connections and
+  346 Mbit/s with 32 (sftp unchanged at 429 Mbit/s). The repository, its password and the
+  restic cache stay the same, messages still show the `rclone:` repository, and rclone
+  stops (and its socket is removed) when restic ends, is cancelled or the agent stops.
+  `rclone_transport = "stdio"` under `[agent]` in agent.toml switches back. More
+  connections on a target (e.g. 32) now pay off for such backends. The rclone overrides
+  below (`global.progress=false,global.interactive=false`) apply to both ways.
+
 ### Fixed
 - **A remote with `global.progress = true` in rclone.conf no longer breaks its backups:**
   restic talks to rclone over its stdin/stdout (`rclone serve restic --stdio`), and a
