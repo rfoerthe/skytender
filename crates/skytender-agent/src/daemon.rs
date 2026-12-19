@@ -39,6 +39,10 @@ struct Running {
     initial: bool,
     started_at: DateTime<Utc>,
     progress: SharedProgress,
+    /// `true` stops this job (SIGINT to restic).
+    cancel: watch::Sender<bool>,
+    /// Cancelled on request (not by the agent shutting down).
+    cancelling: bool,
 }
 
 struct Daemon {
@@ -55,7 +59,8 @@ struct Daemon {
     power: Option<PowerInfo>,
     power_read_at: Option<Instant>,
     versions: (Option<String>, Option<String>),
-    cancel_tx: watch::Sender<bool>,
+    /// `true` once the agent shuts down: jobs stop without cleaning up.
+    shutdown_tx: watch::Sender<bool>,
     done_tx: mpsc::UnboundedSender<JobRecord>,
     announcer: Option<Arc<Announcer>>,
     remotes: (Vec<String>, Option<Instant>),
@@ -170,7 +175,7 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
         }
     }
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
-    let (cancel_tx, _) = watch::channel(false);
+    let (shutdown_tx, _) = watch::channel(false);
 
     let mut d = Daemon {
         cfg: Arc::new(cfg),
@@ -186,7 +191,7 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
         power: None,
         power_read_at: None,
         versions,
-        cancel_tx,
+        shutdown_tx,
         done_tx,
         announcer,
         remotes: (Vec::new(), None),
@@ -222,7 +227,11 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
     // Orderly shutdown: stop restic via SIGINT and wait for the results.
     tracing::info!(running = d.running.len(), "Agent shutting down");
     let _ = d.store.push_event(EventKind::AgentStopping);
-    let _ = d.cancel_tx.send(true);
+    // Shutdown first: a job that sees its cancel signal must already know it isn't a user's cancel.
+    let _ = d.shutdown_tx.send(true);
+    for r in d.running.values() {
+        let _ = r.cancel.send(true);
+    }
     let deadline = tokio::time::Instant::now() + SHUTDOWN_GRACE;
     while !d.running.is_empty() {
         tokio::select! {
@@ -335,9 +344,12 @@ impl Daemon {
         self.running.values().any(|r| r.target == target && r.kind != JobKind::Restore)
     }
 
-    /// Maintenance needs exclusive access (prune); restores wait for it.
+    /// Maintenance needs exclusive access (prune); restores wait for it. So does a cancelled
+    /// backup, which prunes the data it uploaded.
     fn maintenance_busy(&self, target: &str) -> bool {
-        self.running.values().any(|r| r.target == target && r.kind.is_maintenance())
+        self.running
+            .values()
+            .any(|r| r.target == target && (r.kind.is_maintenance() || (r.kind == JobKind::Backup && r.cancelling)))
     }
 
     /// Has this target had a successful backup run yet?
@@ -452,17 +464,31 @@ impl Daemon {
         });
         tracing::info!(job = job_id, kind = %kind, task = %key, target = %target, %trigger, initial, "Job starting");
         let progress: SharedProgress = Default::default();
-        let (store, prog, cancel, done) =
-            (self.store.clone(), progress.clone(), self.cancel_tx.subscribe(), self.done_tx.clone());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let stop = job::Stop { cancel: cancel_rx, shutdown: self.shutdown_tx.subscribe() };
+        let (store, prog, done) = (self.store.clone(), progress.clone(), self.done_tx.clone());
         tokio::spawn(async move {
             let fallback = spec.clone();
-            let rec = match tokio::spawn(job::run_job(spec, store, prog, cancel)).await {
+            let rec = match tokio::spawn(job::run_job(spec, store, prog, stop)).await {
                 Ok(rec) => rec,
                 Err(e) => fallback.record(JobStatus::Failed, Some(format!("internal error: {e}"))),
             };
             let _ = done.send(rec);
         });
-        self.running.insert(key, Running { job_id, kind, target, trigger, initial, started_at: now, progress });
+        self.running.insert(
+            key,
+            Running {
+                job_id,
+                kind,
+                target,
+                trigger,
+                initial,
+                started_at: now,
+                progress,
+                cancel: cancel_tx,
+                cancelling: false,
+            },
+        );
     }
 
     fn finished(&mut self, rec: JobRecord) {
@@ -479,6 +505,9 @@ impl Daemon {
             match rec.status {
                 JobStatus::Success | JobStatus::Warning => {
                     tracing::info!(job = rec.id, kind = %rec.kind, task = %rec.plan, %detail, "{} finished", rec.kind.label())
+                }
+                JobStatus::Cancelled => {
+                    tracing::info!(job = rec.id, kind = %rec.kind, task = %rec.plan, "{} cancelled", rec.kind.label())
                 }
                 _ => tracing::warn!(
                     job = rec.id,
@@ -505,6 +534,13 @@ impl Daemon {
                 retries = rec.retries,
                 "Backup finished"
             ),
+            JobStatus::Cancelled => tracing::info!(
+                job = rec.id,
+                plan = %rec.plan,
+                detail = rec.detail.as_deref().unwrap_or("-"),
+                error = rec.error.as_deref().unwrap_or("-"),
+                "Backup cancelled"
+            ),
             _ => tracing::warn!(
                 job = rec.id,
                 plan = %rec.plan,
@@ -514,6 +550,46 @@ impl Daemon {
             ),
         }
         let _ = self.store.push_event(EventKind::JobFinished { job: rec });
+    }
+
+    /// Cancels a running job (by ID or task key) or drops a queued plan from the queue.
+    fn cancel(&mut self, job_id: Option<i64>, plan: Option<String>) -> Response {
+        let found = self.running.iter_mut().find(|(key, r)| match (job_id, plan.as_deref()) {
+            (Some(id), _) => r.job_id == id,
+            (None, Some(p)) => key.as_str() == p,
+            (None, None) => false,
+        });
+        if let Some((key, r)) = found {
+            let what = if r.kind == JobKind::Backup {
+                format!("Backup {key}")
+            } else {
+                format!("{} {}", r.kind.label(), r.target)
+            };
+            if r.cancelling {
+                return Response::ok(format!("{what} is already being cancelled"));
+            }
+            r.cancelling = true;
+            let _ = r.cancel.send(true);
+            tracing::info!(job = r.job_id, task = %key, "Cancellation requested");
+            let msg = if r.kind == JobKind::Backup {
+                format!("{what}: cancelling – the data uploaded so far is removed from {}", r.target)
+            } else {
+                format!("{what}: cancelling")
+            };
+            return Response::ok(msg);
+        }
+        if job_id.is_none()
+            && let Some(p) = plan.as_deref()
+            && let Some(i) = self.queue.iter().position(|q| q == p)
+        {
+            self.queue.remove(i);
+            return Response::ok(format!("{p}: removed from the queue"));
+        }
+        Response::err(match (job_id, plan) {
+            (Some(id), _) => format!("job {id} is not running"),
+            (None, Some(p)) => format!("{p}: not running"),
+            (None, None) => "nothing to cancel: name a plan or a job".into(),
+        })
     }
 
     /// Fallback: if no server has made a request for `fallback_mail_after` and a plan
@@ -672,6 +748,7 @@ impl Daemon {
                 }
                 Response { ok, message: Some(msgs.join("\n")), ..Default::default() }
             }
+            Request::Cancel { job_id, plan } => self.cancel(job_id, plan),
             Request::Restore { request } => {
                 if self.cfg.cfg.target(&request.target).is_none() {
                     return Response::err(format!("unknown target '{}'", request.target));
@@ -836,6 +913,7 @@ impl Daemon {
                 initial: r.initial,
                 started_at: r.started_at,
                 progress: r.progress.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                cancelling: r.cancelling,
             })
             .collect();
         running.sort_by_key(|r| r.job_id);

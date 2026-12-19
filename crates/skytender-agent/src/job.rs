@@ -81,6 +81,13 @@ impl JobSpec {
             connections: self.target.connections,
         }
     }
+
+    /// The repo for `prune`, which restic refuses with fewer than 2 backend connections.
+    fn prune_repo(&self) -> Repo {
+        let mut repo = self.repo();
+        repo.connections = repo.connections.max(2);
+        repo
+    }
 }
 
 /// macOS: even root can only read protected folders (Photos library, Mail, Safari …) with Full Disk Access.
@@ -89,16 +96,27 @@ const MACOS_FDA_HINT: &str = "macOS denied access: allow /usr/local/bin/skytende
 
 pub type SharedProgress = Arc<Mutex<Option<Progress>>>;
 
+/// Stop signals of a job. `cancel` stops it (SIGINT to restic); `shutdown` says the agent is
+/// stopping. A job stopped by `cancel` alone was cancelled on request: it ends as
+/// `Cancelled`, and a cancelled backup removes the data it uploaded.
+#[derive(Clone, Debug)]
+pub struct Stop {
+    pub cancel: watch::Receiver<bool>,
+    pub shutdown: watch::Receiver<bool>,
+}
+
+impl Stop {
+    /// Cancelled on request (not by the agent shutting down).
+    pub fn by_request(&self) -> bool {
+        *self.cancel.borrow() && !*self.shutdown.borrow()
+    }
+}
+
 /// Before a job, a cache only counts as broken if its `version` file is at least this old:
 /// another job's restic may be creating its cache at this very moment.
 const CACHE_HEAL_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub async fn run_job(
-    spec: JobSpec,
-    store: Arc<Store>,
-    progress: SharedProgress,
-    cancel: watch::Receiver<bool>,
-) -> JobRecord {
+pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress, stop: Stop) -> JobRecord {
     // If the remote is missing, restic fails with a hard-to-read rclone message, so report it clearly up front.
     // `:backend` (e.g. `:local`) needs no entry in rclone.conf.
     let rc = spec.tools.rclone_config.as_deref();
@@ -114,23 +132,23 @@ pub async fn run_job(
     // A cache left broken by a crash would make every run of its repo fail.
     restic::heal_cache_dir_logged(&spec.tools.cache_dir, CACHE_HEAL_MIN_AGE);
     let r = match spec.kind {
-        JobKind::Backup => run_backup(&spec, &store, progress, cancel).await,
-        JobKind::Prune => run_prune(&spec, cancel).await,
-        JobKind::Check | JobKind::Verify => run_check(&spec, cancel).await,
-        JobKind::Restore => run_restore(&spec, progress, cancel).await,
+        JobKind::Backup => run_backup(&spec, &store, progress, &stop).await,
+        JobKind::Prune => run_prune(&spec, stop.cancel.clone()).await,
+        JobKind::Check | JobKind::Verify => run_check(&spec, stop.cancel.clone()).await,
+        JobKind::Restore => run_restore(&spec, progress, stop.cancel.clone()).await,
     };
-    match r {
+    let mut rec = match r {
         Ok(rec) => rec,
         Err(e) => spec.record(JobStatus::Failed, Some(format!("{e:#}"))),
+    };
+    if rec.status == JobStatus::Interrupted && stop.by_request() {
+        rec.status = JobStatus::Cancelled;
+        rec.error = None;
     }
+    rec
 }
 
-async fn run_backup(
-    spec: &JobSpec,
-    store: &Store,
-    progress: SharedProgress,
-    cancel: watch::Receiver<bool>,
-) -> anyhow::Result<JobRecord> {
+async fn run_backup(spec: &JobSpec, store: &Store, progress: SharedProgress, stop: &Stop) -> anyhow::Result<JobRecord> {
     let repo = spec.repo();
     let plan = spec.plan.as_ref().context("backup without a plan")?;
     let source = spec.source.as_ref().context("backup without a source")?;
@@ -203,7 +221,12 @@ async fn run_backup(
         let p = progress.clone();
         let out = spec
             .tools
-            .backup(&repo, &req, move |prog| *p.lock().unwrap_or_else(|e| e.into_inner()) = Some(prog), cancel.clone())
+            .backup(
+                &repo,
+                &req,
+                move |prog| *p.lock().unwrap_or_else(|e| e.into_inner()) = Some(prog),
+                stop.cancel.clone(),
+            )
             .await?;
         match out.exit_code {
             Some(exit::REPO_MISSING) if !initialized && !out.cancelled => {
@@ -223,7 +246,59 @@ async fn run_backup(
             _ => break out,
         }
     };
-    Ok(to_record(spec, &outcome))
+    let mut rec = to_record(spec, &outcome);
+    if rec.status == JobStatus::Interrupted && stop.by_request() {
+        // The progress bar would otherwise stay frozen at the point of the cancel.
+        *progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (detail, error) = remove_partial_upload(spec, &spec.prune_repo(), stop.shutdown.clone()).await;
+        rec.status = JobStatus::Cancelled;
+        rec.detail = Some(detail);
+        rec.error = error;
+    }
+    Ok(rec)
+}
+
+/// After a cancelled backup: deletes the pack files it uploaded. They belong to no snapshot,
+/// so `prune` drops them; `--max-unused unlimited` keeps it from repacking anything else.
+/// This also drops other unreferenced data, as every prune does. Stops on agent shutdown;
+/// whatever is left is removed by the target's next prune. Returns (detail, error).
+async fn remove_partial_upload(
+    spec: &JobSpec,
+    repo: &Repo,
+    shutdown: watch::Receiver<bool>,
+) -> (String, Option<String>) {
+    tracing::info!(task = %spec.key, repo = %repo.repository, "Backup cancelled – removing the data it uploaded");
+    let args: Vec<String> = ["prune", "--max-unused", "unlimited"].iter().map(|s| s.to_string()).collect();
+    const LATER: &str = "the target's next prune removes it";
+    let run = match run_unlocking(spec, repo, &args, true, |_| {}, shutdown).await {
+        Ok(run) => run,
+        Err(e) => {
+            return (
+                "Cancelled; the uploaded data could not be removed".into(),
+                Some(format!("removing the uploaded data: {e:#} – {LATER}")),
+            );
+        }
+    };
+    match run.exit_code {
+        _ if run.cancelled => {
+            (format!("Cancelled; removing the uploaded data was interrupted by the agent stopping – {LATER}"), None)
+        }
+        Some(exit::REPO_MISSING) => ("Cancelled – nothing had been uploaded".into(), None),
+        Some(exit::OK) => {
+            let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
+            tracing::info!(task = %spec.key, freed, "Data of the cancelled backup removed");
+            (format!("Cancelled – {} of uploaded data removed from the target", crate::fmt_bytes(freed)), None)
+        }
+        _ => {
+            let (_, err) = outcome(&run);
+            let err = err.unwrap_or_else(|| "unknown error".into());
+            tracing::warn!(task = %spec.key, error = %err, "Could not remove the data of the cancelled backup");
+            (
+                "Cancelled; the uploaded data could not be removed".into(),
+                Some(format!("removing the uploaded data: {err} – {LATER}")),
+            )
+        }
+    }
 }
 
 /// restic with a single `unlock` on a stale lock (exit 11).
@@ -301,7 +376,7 @@ async fn wait_or_cancel(d: std::time::Duration, cancel: &mut watch::Receiver<boo
 
 /// `forget` for each plan with its retention, then a single `prune`.
 async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
-    let repo = spec.repo();
+    let repo = spec.prune_repo();
     let mut removed = 0usize;
     let mut kept_all = Vec::new();
     for (plan, r) in &spec.retention {
@@ -521,7 +596,8 @@ async fn run_restore(
 
 fn to_record(spec: &JobSpec, out: &BackupOutcome) -> JobRecord {
     let status = match out.exit_code {
-        _ if out.cancelled => JobStatus::Interrupted,
+        // restic may have saved the snapshot just before the stop signal arrived
+        _ if out.cancelled && out.summary.is_none() => JobStatus::Interrupted,
         None | Some(exit::INTERRUPTED) => JobStatus::Interrupted,
         Some(exit::OK) => JobStatus::Success,
         Some(exit::INCOMPLETE) => JobStatus::Warning,
@@ -770,5 +846,105 @@ remote = "r""#,
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
         let (_tx, mut rx) = watch::channel(false);
         assert!(!wait_or_cancel(std::time::Duration::from_millis(10), &mut rx).await);
+    }
+
+    #[test]
+    fn snapshot_saved_before_the_stop_counts() {
+        let late = BackupOutcome {
+            exit_code: Some(0),
+            cancelled: true,
+            summary: Some(Summary { snapshot_id: Some("abc".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(to_record(&spec(false), &late).status, JobStatus::Success);
+    }
+
+    fn on_path(name: &str) -> Option<PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    }
+
+    /// Size of the complete files below `dir` (not rclone's in-flight `*.partial` uploads).
+    fn bytes_under(dir: &std::path::Path) -> u64 {
+        let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+        rd.flatten()
+            .map(|e| match e.path() {
+                p if p.is_dir() => bytes_under(&p),
+                p if p.to_string_lossy().ends_with(".partial") => 0,
+                p => p.metadata().map_or(0, |m| m.len()),
+            })
+            .sum()
+    }
+
+    /// End to end with real restic and rclone (`:local` backend); skipped if they are missing.
+    /// A cancel removes the uploaded packs; an agent shutdown keeps them for the next run.
+    #[tokio::test]
+    async fn cancelled_backup_removes_its_upload() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("skipped: restic and rclone needed on PATH");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15; // xorshift: incompressible, no extra dependency
+        for i in 0..16 {
+            let buf: Vec<u8> = (0..4 << 20)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            std::fs::write(data.join(format!("f{i}")), buf).unwrap();
+        }
+        let mut s = spec(false);
+        s.source.as_mut().unwrap().paths = vec![data.display().to_string()];
+        s.plan.as_mut().unwrap().bandwidth =
+            vec![skytender_proto::config::BandwidthRule { window: None, upload_kib: Some(8192), download_kib: None }];
+        s.target = toml::from_str(&format!(
+            "name = \"t\"\nremote = \":local\"\nconnections = 1\nbase_path = \"{}\"",
+            d.path().join("repo").display()
+        ))
+        .unwrap();
+        s.tools = Tools { restic, rclone, rclone_config: None, cache_dir: d.path().join("cache") };
+        s.password_file = d.path().join("pw");
+        s.state_dir = d.path().join("state");
+        s.secrets_dir = d.path().join("secrets");
+        let packs = d.path().join("repo").join(&s.node_id).join("data");
+        let store = Arc::new(Store::open_in_memory().unwrap());
+
+        // Starts the backup, waits until a full pack (16 MiB) is uploaded, then stops it. With one
+        // connection at most one pack is in flight, and rclone deletes that one when restic stops.
+        let run = |shutdown: bool| {
+            let (s, store, packs) = (s.clone(), store.clone(), packs.clone());
+            async move {
+                let (cancel_tx, cancel) = watch::channel(false);
+                let (shutdown_tx, sd) = watch::channel(false);
+                let job = tokio::spawn(run_job(s, store, Default::default(), Stop { cancel, shutdown: sd }));
+                let t = std::time::Instant::now();
+                while bytes_under(&packs) < 20 << 20 {
+                    assert!(t.elapsed().as_secs() < 60, "no pack uploaded");
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                if shutdown {
+                    shutdown_tx.send(true).unwrap();
+                }
+                cancel_tx.send(true).unwrap();
+                job.await.unwrap()
+            }
+        };
+
+        let rec = run(false).await;
+        assert_eq!(rec.status, JobStatus::Cancelled, "{rec:?}");
+        assert_eq!(rec.error, None);
+        assert!(rec.detail.as_deref().unwrap().contains("removed from the target"), "{rec:?}");
+        eprintln!("{}", rec.detail.as_deref().unwrap());
+        assert_eq!(bytes_under(&packs), 0, "the cancelled backup's packs are gone");
+        assert!(packs.parent().unwrap().join("config").is_file(), "the repo itself stays");
+
+        let rec = run(true).await;
+        assert_eq!(rec.status, JobStatus::Interrupted, "{rec:?}");
+        assert!(bytes_under(&packs) >= 16 << 20, "an agent shutdown keeps the upload for the next run");
     }
 }

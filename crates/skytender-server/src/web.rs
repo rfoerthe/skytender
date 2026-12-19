@@ -42,6 +42,7 @@ pub fn router(st: State) -> Router {
         .route("/nodes/{id}/poll", post(node_poll))
         .route("/nodes/{id}/plans/{name}/run", post(plan_run))
         .route("/nodes/{id}/maintenance/{target}/{kind}/run", post(maintenance_run))
+        .route("/nodes/{id}/jobs/{job}/cancel", post(job_cancel))
         .route("/nodes/{id}/targets/{target}/snapshots", get(snapshots_page))
         .route("/nodes/{id}/targets/{target}/snapshots/{snap}", get(browse_page))
         .route("/nodes/{id}/targets/{target}/snapshots/{snap}/restore", post(restore_submit))
@@ -261,6 +262,7 @@ fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
         Some(JobStatus::Warning) => ("warning", "warn"),
         Some(JobStatus::Failed) => ("failed", "err"),
         Some(JobStatus::Interrupted) => ("interrupted", "warn"),
+        Some(JobStatus::Cancelled) => ("cancelled", "muted"),
         Some(JobStatus::Running) => ("running", "run"),
         None => ("–", "muted"),
     }
@@ -318,11 +320,15 @@ struct Kpis {
 }
 
 struct RunView {
+    job_id: i64,
     plan: String,
     target: String,
     percent: String,
     detail: String,
     initial: bool,
+    cancelling: bool,
+    /// What stopping the job does (text of the confirm dialog).
+    stop_note: &'static str,
 }
 
 struct PlanView {
@@ -570,8 +576,34 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
         ),
         None => ("0".into(), "starting …".into()),
     };
+    let detail = match r.kind {
+        JobKind::Backup if r.cancelling => "cancelling – removing the data uploaded so far from the target …".into(),
+        _ if r.cancelling => "cancelling …".into(),
+        _ => detail,
+    };
     let plan = if r.kind == JobKind::Backup { r.plan.clone() } else { r.kind.label().to_string() };
-    RunView { plan, target: r.target.clone(), percent, detail, initial: r.initial }
+    RunView {
+        job_id: r.job_id,
+        plan,
+        target: r.target.clone(),
+        percent,
+        detail,
+        initial: r.initial,
+        cancelling: r.cancelling,
+        stop_note: stop_note(r.kind),
+    }
+}
+
+fn stop_note(kind: JobKind) -> &'static str {
+    match kind {
+        JobKind::Backup => {
+            "restic stops, and the data this run has uploaded so far is removed from the target. \
+             No snapshot is created; the next run starts over. Removing the data needs exclusive \
+             access to the repo and can take a few minutes."
+        }
+        JobKind::Restore => "restic stops. Files restored so far stay in the destination folder.",
+        _ => "restic stops. The repo stays consistent; the next run does the work.",
+    }
 }
 
 /// The node's plans: the server-side definitions; for unmanaged nodes, the agent's own.
@@ -1503,6 +1535,17 @@ async fn plan_run(AxState(st): AxState<State>, Path((id, name)): Path<(String, S
     st.poke.notify_one();
     let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
     Ok(toast(class, &msg))
+}
+
+async fn job_cancel(AxState(st): AxState<State>, Path((id, job)): Path<(String, i64)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let path = format!("/nodes/{id}");
+    let r = agents::cancel_job(&st, &n, job).await;
+    st.poke.notify_one();
+    Ok(match r {
+        Ok(m) => back(&path, Some(&m), None),
+        Err(e) => back(&path, None, Some(&format!("Cancel failed: {e:#}"))),
+    })
 }
 
 /// Answer of `/p/nodes/{id}/plans/{name}/restic-ls` for the dialog in app.js: either the

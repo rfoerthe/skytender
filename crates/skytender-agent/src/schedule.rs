@@ -6,6 +6,8 @@
 //!   retried after `retry_delay` up to `max_retries` times; interrupted runs always.
 //! * **Opportunistic plans (`every`):** due as soon as the last success is
 //!   older than `every` and the current time is inside the window.
+//! * **Cancelled runs** are not retried: a cron plan waits for its next slot,
+//!   an `every` plan for one interval after the cancel.
 //!
 //! Conditions (AC power, battery, wake delay) postpone a due run
 //! but don't use up a slot.
@@ -108,7 +110,7 @@ impl CompiledSchedule {
                 {
                     return Decision::Idle;
                 }
-                let due_at = st.last_success.map(|s| s + *every);
+                let due_at = every_due(st, *every);
                 if due_at.is_some_and(|d| now < d) {
                     return Decision::Idle;
                 }
@@ -138,7 +140,7 @@ impl CompiledSchedule {
                 }
             }
             CompiledSchedule::Every { every, window } => {
-                let mut at = st.last_success.map(|s| s + *every).unwrap_or(now).max(now);
+                let mut at = every_due(st, *every).unwrap_or(now).max(now);
                 if let Some(r) = retry_at(st, retry, false) {
                     at = at.max(r);
                 }
@@ -156,11 +158,25 @@ fn latest_slot(cron: &Cron, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     cron.find_previous_occurrence(&now.with_timezone(&Local), true).ok().map(|t| t.with_timezone(&Utc))
 }
 
+/// When an `every` plan is due again: one interval after the last success, and after a
+/// cancelled run also one interval after the cancel.
+fn every_due(st: &PlanState, every: Duration) -> Option<DateTime<Utc>> {
+    let after_success = st.last_success.map(|s| s + every);
+    let after_cancel = (st.last_status == Some(JobStatus::Cancelled))
+        .then(|| st.last_finished.or(st.last_attempt))
+        .flatten()
+        .map(|t| t + every);
+    after_success.max(after_cancel)
+}
+
 /// When a retry is allowed after a failure/interruption.
 /// `None`: no retry needed (last run ok, manual, or limit reached).
 fn retry_at(st: &PlanState, retry: RetryPolicy, limit: bool) -> Option<DateTime<Utc>> {
     let status = st.last_status?;
-    if status.is_ok() || status == JobStatus::Running || st.last_trigger == Some(Trigger::Manual) {
+    if status.is_ok()
+        || matches!(status, JobStatus::Running | JobStatus::Cancelled)
+        || st.last_trigger == Some(Trigger::Manual)
+    {
         return None;
     }
     if limit && status == JobStatus::Failed && st.slot_failures > retry.max_retries {
@@ -371,6 +387,50 @@ mod tests {
             s.evaluate(&st, fin + TimeDelta::minutes(30), RETRY),
             Decision::Due { trigger: Trigger::Retry, slot: None }
         );
+    }
+
+    #[test]
+    fn cron_cancelled_waits_for_next_slot() {
+        let s = cron("0 * * * *");
+        let fin = utc("2026-11-29T12:05:00Z");
+        let st = PlanState {
+            last_slot: Some(utc("2026-11-29T12:00:00Z")),
+            last_finished: Some(fin),
+            last_status: Some(JobStatus::Cancelled),
+            last_trigger: Some(Trigger::Schedule),
+            ..Default::default()
+        };
+        assert_eq!(s.evaluate(&st, fin + TimeDelta::minutes(40), RETRY), Decision::Idle, "no retry after a cancel");
+        assert!(matches!(
+            s.evaluate(&st, utc("2026-11-29T13:00:30Z"), RETRY),
+            Decision::Due { trigger: Trigger::Schedule, .. }
+        ));
+        assert_eq!(s.next_due(&st, fin, RETRY), Some(utc("2026-11-29T13:00:00Z")));
+    }
+
+    #[test]
+    fn every_cancelled_waits_one_interval() {
+        let s = every(6);
+        let success = utc("2026-11-28T12:00:00Z");
+        let fin = utc("2026-11-29T12:00:00Z");
+        let st = PlanState {
+            last_success: Some(success),
+            last_finished: Some(fin),
+            last_status: Some(JobStatus::Cancelled),
+            last_trigger: Some(Trigger::Schedule),
+            ..Default::default()
+        };
+        // the last success is long overdue, but the cancel holds the plan for one interval
+        assert_eq!(s.evaluate(&st, fin + TimeDelta::minutes(1), RETRY), Decision::Idle);
+        assert_eq!(s.evaluate(&st, fin + TimeDelta::hours(5), RETRY), Decision::Idle);
+        assert_eq!(
+            s.evaluate(&st, fin + TimeDelta::hours(6), RETRY),
+            Decision::Due { trigger: Trigger::Schedule, slot: None }
+        );
+        assert_eq!(s.next_due(&st, fin, RETRY), Some(fin + TimeDelta::hours(6)));
+        // never succeeded: same rule
+        let st = PlanState { last_success: None, ..st };
+        assert_eq!(s.evaluate(&st, fin + TimeDelta::hours(1), RETRY), Decision::Idle);
     }
 
     #[test]

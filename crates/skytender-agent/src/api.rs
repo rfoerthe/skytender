@@ -4,7 +4,7 @@
 //! * `/v1/info` – anyone (no client certificate)
 //! * `/v1/pair/*` – only while unpaired; client certificate required (it goes into the confirmation)
 //! * Read (`status`, `events`) – role `server` or `standby`
-//! * Write (`config`, `run`) – role `server` only
+//! * Write (`config`, `run`, `cancel`) – role `server` only
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -106,6 +106,7 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/config", put(apply_config))
         .route("/v1/plans/{name}/run", post(run_plan))
         .route("/v1/maintenance/{target}/{kind}/run", post(run_maintenance))
+        .route("/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/v1/targets/{target}/snapshots", get(snapshots))
         .route("/v1/targets/{target}/snapshots/{id}/ls", get(ls))
         .route("/v1/restore", post(restore))
@@ -342,6 +343,19 @@ async fn run_maintenance(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "only prune, check or verify"));
     }
     let r = send(&st, Request::RunNow { plans: vec![kind.task_key(&target)] }).await?;
+    let msg = r.message.unwrap_or_default();
+    if r.ok { Ok(Json(Message { message: msg })) } else { Err(ApiError::new(StatusCode::NOT_FOUND, msg)) }
+}
+
+/// Cancels a running job; a cancelled backup removes the data it uploaded.
+async fn cancel_job(
+    State(st): State<Arc<ApiState>>,
+    Extension(peer): Extension<Peer>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Message>> {
+    require(&st, &peer, true)?;
+    tracing::info!(peer = %peer.addr, job = id, "Cancellation requested by the server");
+    let r = send(&st, Request::Cancel { job_id: Some(id), plan: None }).await?;
     let msg = r.message.unwrap_or_default();
     if r.ok { Ok(Json(Message { message: msg })) } else { Err(ApiError::new(StatusCode::NOT_FOUND, msg)) }
 }

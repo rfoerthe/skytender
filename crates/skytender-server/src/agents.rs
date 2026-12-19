@@ -369,6 +369,13 @@ pub fn enc(s: &str) -> String {
         .collect()
 }
 
+/// Cancels a running job; a cancelled backup removes the data it uploaded.
+pub async fn cancel_job(st: &State, node: &NodeRow, job_id: i64) -> Result<String> {
+    let mut conn = connect(st, node, false).await?;
+    let m: Message = conn.json(Method::POST, &format!("/v1/jobs/{job_id}/cancel"), None::<&()>).await?;
+    Ok(m.message)
+}
+
 /// Starts a Plan immediately.
 pub async fn run_plan(st: &State, node: &NodeRow, plan: &str) -> Result<String> {
     let mut conn = connect(st, node, false).await?;

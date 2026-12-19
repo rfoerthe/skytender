@@ -56,6 +56,7 @@ is down or the laptop is on the road.
   - **Opportunistic** ("at least every 24 h, between 08:00 and 23:00") for laptops.
 - Laptop conditions: AC power only, minimum battery level, delay after wake. While a backup runs on AC power, the agent keeps the Mac awake.
 - Bandwidth rules per Plan and time of day, one restic run per repo, failed runs are retried.
+- A running backup can be stopped (web UI or `skytender agent cancel`). The agent then removes the data that backup had uploaded from the Target, so nothing is left behind; a stopped run is not retried, the Plan waits for its next regular run.
 - The agent creates repos itself on the first run, including a random password (file mode 0600). It cleans up stale locks and removes a local restic cache left broken by a crash (restic rebuilds it from the repo).
 - Job history with amount of data uploaded, throughput in Mbit/s and retries. This lets you spot unreliable cloud Targets.
 - Can also run entirely without a server (Targets, Sources and Plans in `agent.toml`).
@@ -65,7 +66,7 @@ is down or the laptop is on the road.
 - **Overview:** key figures (Nodes online, healthy Plans, data uploaded in the last 24 h, oldest last success), alerts, and all Nodes with reachability, Plan summary, a strip of their last 14 runs and running backups with progress.
 - **Node page:**
   - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left"); schedules read as plain English ("daily at 04:00", "every 4 days"), with the cron expression on hover
-  - "Back up now"
+  - "Back up now", and "Stop" on a running job: a stopped backup removes the data it had uploaded from the Target
   - A ready-made `restic ls` command per plan (repository, rclone config and password, password masked until asked for) to work with the repo by hand on the Node
   - Maintenance & Snapshots (collapsible) with the Snapshot browser; loading a Snapshot shows a progress card with a Cancel button
   - Recent runs with filters (problems/OK, plan, trigger, period), a search for run number, snapshot ID or error text, and paging. Successful backups that found no changes are hidden unless asked for, a hint points to runs with problems in the last 7 days, and a click on a plan name filters by it, a click on a snapshot ID opens it. The filter is part of the address, so it survives a reload and can be bookmarked
@@ -244,6 +245,8 @@ skytender agent check                    check configuration, restic/rclone, rep
 skytender agent status [--json]          running jobs, Plans, power, blockers
 skytender agent run-now <plan>… [--all] [--wait]
                                        back up now; also prune:<target>, check:<target>, verify:<target>
+skytender agent cancel <plan> | --job ID
+                                       stop a running job; a stopped backup removes its uploaded data
 skytender agent jobs [-n 20] [--plan P] [--json]
                                        history with upload and throughput
 skytender agent snapshots <target>       Snapshots of a Target

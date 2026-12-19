@@ -168,6 +168,7 @@ h1 .dot { font-size: var(--fs-sm); letter-spacing: 0; }
 .hist i.warn { background: var(--warn); }
 .hist i.err { background: var(--err); }
 .hist i.run { background: var(--run); animation: pulse 1.6s ease-in-out infinite; }
+.hist i.muted { background: var(--muted); opacity: .5; }
 @keyframes pulse { 50% { opacity: .45; } }
 
 /* ------------------------------------------------------------ KPIs */
@@ -252,6 +253,7 @@ div.run:last-child { margin-bottom: 0; }
 .run.big { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; background: var(--card); border: 1px solid var(--line);
   border-radius: var(--r); padding: var(--s3) var(--s4); margin-bottom: var(--s2); box-shadow: var(--shadow); }
 .run.big progress { width: 280px; }
+.run.big form.stop { margin-left: auto; }
 
 /* ------------------------------------------------------------ Buttons */
 button, .button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-weight: 550; line-height: 20px;

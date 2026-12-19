@@ -56,7 +56,16 @@ fn nv(
     }
 }
 fn run(plan: &str, target: &str, pct: &str, detail: &str) -> RunView {
-    RunView { plan: plan.into(), target: target.into(), percent: pct.into(), detail: detail.into(), initial: false }
+    RunView {
+        job_id: 1,
+        plan: plan.into(),
+        target: target.into(),
+        percent: pct.into(),
+        detail: detail.into(),
+        initial: false,
+        cancelling: false,
+        stop_note: stop_note(JobKind::Backup),
+    }
 }
 #[allow(clippy::too_many_arguments)]
 fn job(

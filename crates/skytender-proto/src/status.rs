@@ -17,6 +17,9 @@ pub enum JobStatus {
     Failed,
     /// Interrupted (agent stopped, sleep …). For initial backups: "will resume".
     Interrupted,
+    /// Cancelled on request (server UI or `skytender agent cancel`). A cancelled backup has
+    /// already removed the data it uploaded. Not retried and not counted as a failure.
+    Cancelled,
 }
 
 impl JobStatus {
@@ -27,6 +30,7 @@ impl JobStatus {
             JobStatus::Warning => "warning",
             JobStatus::Failed => "failed",
             JobStatus::Interrupted => "interrupted",
+            JobStatus::Cancelled => "cancelled",
         }
     }
     /// Success as far as the schedule is concerned (there's a new snapshot).
@@ -50,6 +54,7 @@ impl FromStr for JobStatus {
             "warning" => JobStatus::Warning,
             "failed" => JobStatus::Failed,
             "interrupted" => JobStatus::Interrupted,
+            "cancelled" => JobStatus::Cancelled,
             _ => return Err(format!("unknown job status '{s}'")),
         })
     }
@@ -225,6 +230,9 @@ pub struct RunningJob {
     pub initial: bool,
     pub started_at: DateTime<Utc>,
     pub progress: Option<Progress>,
+    /// Cancellation was requested: restic is stopping, or (backup) the uploaded data is being removed.
+    #[serde(default)]
+    pub cancelling: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

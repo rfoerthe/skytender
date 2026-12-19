@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Stop a running backup:** the node page has a “Stop” button on every running job, and
+  `skytender agent cancel <plan>` (or `--job ID`) does the same on the node. restic stops,
+  and the agent then removes the data the backup had uploaded from the target (`restic prune
+  --max-unused unlimited`: only data no snapshot uses is deleted, nothing is repacked). While
+  that runs the job shows “cancelling”, and restores of the repo wait for it. The run ends
+  with the new status “cancelled” and the amount of data removed. A cancelled run is not
+  retried and does not count as a failure: a cron plan waits for its next slot, an “every”
+  plan for one interval. Maintenance and restores can be stopped too (nothing is removed
+  for them). If the agent stops during the cleanup, the target's next prune removes the
+  rest. Agent API: `POST /v1/jobs/{id}/cancel` (role server). Update the server before the
+  agents: an older server can't read the new status.
+
 ### Fixed
 - **A remote with `global.progress = true` in rclone.conf no longer breaks its backups:**
   restic talks to rclone over its stdin/stdout (`rclone serve restic --stdio`), and a
@@ -19,6 +32,9 @@ All notable changes to this project are documented here. The format is based on
   at the remote's rclone.conf section and options like `global.progress` as the usual
   cause. Uploading a central rclone.conf with `global.progress` or `global.interactive`
   switched on shows a note that agents up to 1.0.1 fail on such a remote.
+- **Prune on targets with one connection:** restic refuses `prune` with fewer than two
+  backend connections, so maintenance on a target set to `connections = 1` always failed.
+  Prune now uses at least two.
 
 ## [1.0.1] - 2026-12-07
 
