@@ -1,5 +1,5 @@
 //! Local control channel: Unix socket in the state directory (mode 0600),
-//! one JSON line in, one back. Used by `skytender agent status|run-now|reload`.
+//! one JSON line in, one back. Used by `skytender agent status|run-now|cancel|reload`.
 
 use std::path::Path;
 use std::time::Duration;
@@ -18,6 +18,14 @@ pub enum Request {
     Status,
     RunNow {
         plans: Vec<String>,
+    },
+    /// Cancel a running job (by job ID or plan/task key); a queued plan is just dropped from the queue.
+    /// A cancelled backup removes the data it uploaded from the target.
+    Cancel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
     },
     Reload,
     /// Status for the server (including effective configuration and remotes).

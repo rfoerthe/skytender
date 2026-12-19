@@ -87,7 +87,11 @@ pub async fn evaluate(st: &State) {
                     .recent_jobs(&n.id, 20)
                     .unwrap_or_default()
                     .into_iter()
-                    .find(|j| j.plan == p.name && !j.status.is_ok())
+                    .find(|j| {
+                        j.plan == p.name
+                            && !j.status.is_ok()
+                            && j.status != skytender_proto::status::JobStatus::Cancelled
+                    })
                     .and_then(|j| j.error)
                     .unwrap_or_default();
                 want.push(Want {
@@ -165,7 +169,11 @@ pub async fn evaluate(st: &State) {
                     .recent_jobs(&n.id, 50)
                     .unwrap_or_default()
                     .into_iter()
-                    .find(|j| j.plan == t.name && !j.status.is_ok())
+                    .find(|j| {
+                        j.plan == t.name
+                            && !j.status.is_ok()
+                            && j.status != skytender_proto::status::JobStatus::Cancelled
+                    })
                     .and_then(|j| j.error)
                     .unwrap_or_default();
                 want.push(Want {

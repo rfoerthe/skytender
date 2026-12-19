@@ -164,6 +164,15 @@ enum AgentCmd {
         #[arg(long, short)]
         wait: bool,
     },
+    /// Cancel a running job; a cancelled backup removes the data it uploaded from the target
+    Cancel {
+        /// Plan name or task key (`prune:<target>`); a queued plan is dropped from the queue
+        #[arg(required_unless_present = "job", conflicts_with = "job")]
+        plan: Option<String>,
+        /// Job ID instead of a plan (see `skytender agent status`)
+        #[arg(long)]
+        job: Option<i64>,
+    },
     /// Reload the config
     Reload,
     /// Job history
@@ -438,6 +447,15 @@ async fn agent(cmd: AgentCmd, path: PathBuf) -> Result<()> {
             }
             Ok(())
         }
+        AgentCmd::Cancel { plan, job } => {
+            let state = config::state_dir_lenient(&path)?;
+            let r = control::request(&config::socket_in(&state), &Request::Cancel { job_id: job, plan }).await?;
+            println!("{}", r.message.unwrap_or_default());
+            if !r.ok {
+                bail!("nothing cancelled");
+            }
+            Ok(())
+        }
         AgentCmd::Reload => {
             let state = config::state_dir_lenient(&path)?;
             let r = control::request(&config::socket_in(&state), &Request::Reload).await?;
@@ -593,6 +611,7 @@ async fn wait_for(state: &std::path::Path, plans: &[String]) -> Result<()> {
                 active = true;
                 last_job.insert(p.clone(), r.job_id);
                 match &r.progress {
+                    _ if r.cancelling => eprintln!("  {p}: cancelling …"),
                     Some(pr) => eprintln!(
                         "  {p}: {:5.1}%  {} / {}  {} files  ETA {}",
                         pr.percent_done * 100.0,
@@ -688,6 +707,7 @@ fn print_status(st: &AgentStatus) {
                 })
                 .unwrap_or_else(|| "starting …".into());
             let init = if r.initial { " [initial backup]" } else { "" };
+            let prog = if r.cancelling { "cancelling …".to_string() } else { prog };
             println!("  #{} {} → {} ({}){init}  {prog}", r.job_id, r.plan, r.target, r.trigger);
         }
     }

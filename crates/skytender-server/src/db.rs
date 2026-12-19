@@ -689,14 +689,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes history older than `before`: all events, and the successful runs except each
-    /// plan's newest. Runs that failed, warned or were interrupted are kept. Returns the number
+    /// Deletes history older than `before`: all events, and the successful and cancelled runs
+    /// except each plan's newest. Runs that failed, warned or were interrupted are kept. Returns the number
     /// of (runs, events) deleted.
     pub fn prune_history(&self, before: DateTime<Utc>) -> Result<(usize, usize)> {
         let mut c = self.c();
         let tx = c.transaction()?;
         let jobs = tx.execute(
-            "DELETE FROM jobs WHERE started_at < ?1 AND status = 'success'
+            "DELETE FROM jobs WHERE started_at < ?1 AND status IN ('success', 'cancelled')
                AND started_at < (SELECT MAX(j.started_at) FROM jobs j WHERE j.node_id = jobs.node_id AND j.plan = jobs.plan)",
             [ts(before)],
         )?;
@@ -979,11 +979,12 @@ mod tests {
                 run(3, "home", "success", 1, ""),
                 run(4, "docs", "success", 300, ""), // docs' newest run: kept however old
                 run(5, "docs", "interrupted", 400, ""),
+                run(6, "home", "cancelled", 200, ""),
             ],
         )
         .unwrap();
         let (runs, events) = db.prune_history(Utc::now() - chrono::Duration::days(180)).unwrap();
-        assert_eq!((runs, events), (1, 4));
+        assert_eq!((runs, events), (2, 5));
         assert_eq!(ids(&db, &RunFilter::default()), [3, 2, 4, 5]);
         assert_eq!(db.recent_events("n", 10).unwrap().len(), 1);
     }
