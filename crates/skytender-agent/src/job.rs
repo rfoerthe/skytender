@@ -735,6 +735,8 @@ remote = "r""#,
                 rclone: "/bin/false".into(),
                 rclone_config: None,
                 cache_dir: "/tmp".into(),
+                rclone_transport: Default::default(),
+                socket_dir: None,
             },
             password_file: "/nonexistent".into(),
             state_dir: "/var/lib/skytender".into(),
@@ -907,7 +909,14 @@ remote = "r""#,
             d.path().join("repo").display()
         ))
         .unwrap();
-        s.tools = Tools { restic, rclone, rclone_config: None, cache_dir: d.path().join("cache") };
+        s.tools = Tools {
+            restic,
+            rclone,
+            rclone_config: None,
+            cache_dir: d.path().join("cache"),
+            rclone_transport: Default::default(),
+            socket_dir: Some(d.path().join("s")),
+        };
         s.password_file = d.path().join("pw");
         s.state_dir = d.path().join("state");
         s.secrets_dir = d.path().join("secrets");

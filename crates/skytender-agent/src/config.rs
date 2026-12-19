@@ -462,12 +462,19 @@ impl Loaded {
         self.state_dir.join("restic-cache")
     }
 
+    /// Private directory for temporary files: exclude lists, rclone sockets.
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.state_dir.join("tmp")
+    }
+
     pub fn tools(&self) -> crate::restic::Tools {
         crate::restic::Tools {
             restic: self.restic.clone(),
             rclone: self.rclone.clone(),
             rclone_config: self.rclone_config.clone(),
             cache_dir: self.cache_dir(),
+            rclone_transport: self.cfg.agent.rclone_transport,
+            socket_dir: Some(self.tmp_dir()),
         }
     }
 
@@ -619,6 +626,7 @@ node_name = "{node_name}"
 # state_dir = "/var/lib/skytender"          # SQLite, restic cache, control socket
 # secrets_dir = "/etc/skytender/secrets"    # repo passwords (generated when needed)
 # rclone_config = "/etc/skytender/rclone.conf"  # an rclone.conf distributed by the server takes precedence
+# rclone_transport = "socket"               # "stdio": let restic start rclone itself (slower for e.g. filen)
 max_parallel_jobs = 1
 retry_delay = "30m"
 max_retries = 3

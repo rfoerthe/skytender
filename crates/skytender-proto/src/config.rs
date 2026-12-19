@@ -93,6 +93,22 @@ pub struct AgentSettings {
     pub mdns: bool,
     /// Default destination for restores (default `/var/tmp/skytender-restore`).
     pub restore_dir: Option<PathBuf>,
+    /// How restic reaches rclone: `socket` (default) or `stdio` (restic's own rclone backend).
+    #[serde(default)]
+    pub rclone_transport: RcloneTransport,
+}
+
+/// How restic talks to rclone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RcloneTransport {
+    /// The agent runs `rclone serve restic` on a private Unix socket for each restic call and
+    /// points restic at it (`rest:http+unix://…`). Some rclone backends (filen) upload far
+    /// faster this way than through a pipe.
+    #[default]
+    Socket,
+    /// restic starts `rclone serve restic --stdio` itself (restic's `rclone:` backend).
+    Stdio,
 }
 
 impl Default for AgentSettings {
@@ -109,6 +125,7 @@ impl Default for AgentSettings {
             listen: None,
             mdns: true,
             restore_dir: None,
+            rclone_transport: RcloneTransport::default(),
         }
     }
 }

@@ -19,7 +19,7 @@ use crate::config::{self, Loaded, Task};
 use crate::control::{self, ErrorKind, Request, Response};
 use crate::identity::Identity;
 use crate::job::{self, JobSpec, SharedProgress};
-use crate::restic::{self, Tools};
+use crate::restic;
 use crate::schedule::{Decision, blocked_by};
 use crate::store::Store;
 use crate::{fmt_bytes, platform};
@@ -76,8 +76,9 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
     let cfg = Loaded::load(&config_path)?;
     restic::create_private_dir(&cfg.state_dir)?;
     restic::create_private_dir(&cfg.cache_dir())?;
-    // No restic runs yet, so any unreadable cache is left over from a crash.
+    // No restic runs yet, so any unreadable cache is left over from a crash, and so is any rclone socket.
     restic::heal_cache_dir_logged(&cfg.cache_dir(), Duration::ZERO);
+    restic::remove_stale_sockets(&cfg.tmp_dir());
     // Write the rclone.conf distributed by the server (in case it's missing, e.g. after a cleanup)
     if let Err(e) = cfg.sync_rclone() {
         tracing::error!("writing rclone.conf from the server: {e:#}");
@@ -387,12 +388,7 @@ impl Daemon {
             started_at: now,
             node_id: cfg.cfg.node_id.clone(),
             node_name: cfg.cfg.node_name.clone(),
-            tools: Tools {
-                restic: cfg.restic.clone(),
-                rclone: cfg.rclone.clone(),
-                rclone_config: cfg.rclone_config.clone(),
-                cache_dir: cfg.cache_dir(),
-            },
+            tools: cfg.tools(),
             password_file: cfg.password_file(target),
             state_dir: cfg.state_dir.clone(),
             secrets_dir: cfg.secrets_dir.clone(),

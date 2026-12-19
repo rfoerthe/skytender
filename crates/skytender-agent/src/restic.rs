@@ -2,14 +2,22 @@
 //!
 //! Secrets never end up on the command line: the password comes via
 //! `RESTIC_PASSWORD_FILE` (file 0600), the rclone config via `RCLONE_CONFIG`.
+//!
+//! restic reaches an `rclone:` repository in one of two ways ([`RcloneTransport`]):
+//! by default the agent runs `rclone serve restic` on a private Unix socket for each
+//! restic call and points restic at `rest:http+unix://<socket>:/`; alternatively restic
+//! starts `rclone serve restic --stdio` itself. Both open the same repository.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+pub use skytender_proto::config::RcloneTransport;
 use skytender_proto::status::Progress;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -45,6 +53,11 @@ pub struct Tools {
     pub rclone: PathBuf,
     pub rclone_config: Option<PathBuf>,
     pub cache_dir: PathBuf,
+    #[serde(default)]
+    pub rclone_transport: RcloneTransport,
+    /// Private directory for the rclone sockets (socket transport); `None`: the stdio transport.
+    #[serde(default)]
+    pub socket_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
@@ -249,16 +262,173 @@ const STDERR_TAIL: usize = 30;
 const ERROR_SAMPLES: usize = 10;
 const STOP_GRACE: Duration = Duration::from_secs(30);
 
+/// Longest socket path that fits `sun_path` (104 bytes on macOS, 108 on Linux, with the NUL).
+const MAX_SOCKET_PATH: usize = 100;
+/// How long `rclone serve restic` may take to open its socket (logging in to the remote included).
+const RCLONE_START_TIMEOUT: Duration = Duration::from_secs(60);
+const RCLONE_STDERR_TAIL: usize = 20;
+/// File name prefix of the agent's rclone sockets.
+const SOCKET_PREFIX: &str = "rclone-";
+
+/// The repository restic is pointed at for one call. With the socket transport it owns the
+/// `rclone serve restic` behind the socket, which stops when this is dropped: keep it alive
+/// until restic has exited.
+pub(crate) struct Backend {
+    /// The `-r` argument.
+    url: String,
+    /// The repository as configured, shown in messages instead of `url`.
+    repository: String,
+    server: Option<RcloneServer>,
+}
+
+impl Backend {
+    /// `text` with the socket URL replaced by the configured repository, and without the
+    /// rclone overrides ([`STDIO_OVERRIDES`]).
+    fn tidy(&self, text: &str) -> String {
+        let text = if self.url == self.repository {
+            Cow::Borrowed(text)
+        } else {
+            Cow::Owned(text.replace(&self.url, &self.repository))
+        };
+        hide_overrides(&text).into_owned()
+    }
+
+    /// rclone's own error lines (socket transport), to add to a failed restic run's messages.
+    fn rclone_errors(&self) -> Vec<String> {
+        let Some(server) = &self.server else { return vec![] };
+        let tail = server.stderr.lock().unwrap_or_else(|e| e.into_inner());
+        tail.iter()
+            .filter(|l| l.contains("ERROR") || l.contains("CRITICAL") || l.contains("Failed"))
+            .map(|l| format!("rclone error: {}", strip_rclone_log_prefix(l)))
+            .collect()
+    }
+}
+
+/// `2026/12/19 17:00:00 ERROR : message` → `ERROR : message`.
+fn strip_rclone_log_prefix(line: &str) -> &str {
+    let mut parts = line.splitn(3, ' ');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(d), Some(t), Some(rest)) if d.contains('/') && t.contains(':') => rest,
+        _ => line,
+    }
+}
+
+/// `rclone serve restic` on a Unix socket in a private directory.
+struct RcloneServer {
+    child: tokio::process::Child,
+    socket: PathBuf,
+    /// Last lines of rclone's log (stderr).
+    stderr: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl Drop for RcloneServer {
+    fn drop(&mut self) {
+        // restic has exited (or never started): nothing is in flight that still matters.
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// The rclone path of an `rclone:` repository (`rclone:pcloud:restic/n1` → `pcloud:restic/n1`).
+fn rclone_path(repository: &str) -> Option<&str> {
+    repository.strip_prefix("rclone:").filter(|p| !p.is_empty())
+}
+
+/// Removes sockets left behind by an agent that was killed (none of its rclone servers run any more).
+pub fn remove_stale_sockets(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(SOCKET_PREFIX) && name.ends_with(".sock") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 impl Tools {
-    fn command(&self, repo: &Repo) -> Command {
+    /// Starts `rclone serve restic <path>` on a new socket in `dir` and waits until it accepts connections.
+    async fn start_rclone_server(&self, dir: &Path, path: &str) -> Result<RcloneServer> {
+        create_private_dir(dir)?;
+        let mut id = [0u8; 8];
+        getrandom::fill(&mut id).map_err(|e| anyhow::anyhow!("random numbers: {e}"))?;
+        let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let socket = dir.join(format!("{SOCKET_PREFIX}{id}.sock"));
+        if socket.as_os_str().len() > MAX_SOCKET_PATH {
+            bail!("socket path {} is too long for a Unix socket", socket.display());
+        }
+        let mut c = Command::new(&self.rclone);
+        c.arg("serve")
+            .arg("restic")
+            .arg(path)
+            .arg("--addr")
+            .arg(format!("unix://{}", socket.display()))
+            // as restic passes it to its own rclone (stdio transport)
+            .arg("--b2-hard-delete")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(rc) = &self.rclone_config {
+            c.env("RCLONE_CONFIG", rc);
+        }
+        let mut child = c.spawn().with_context(|| format!("starting {}", self.rclone.display()))?;
+        let stderr: Arc<Mutex<VecDeque<String>>> = Default::default();
+        if let Some(err) = child.stderr.take() {
+            let tail = stderr.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    if t.len() == RCLONE_STDERR_TAIL {
+                        t.pop_front();
+                    }
+                    t.push_back(l);
+                }
+            });
+        }
+        let mut server = RcloneServer { child, socket, stderr };
+        let deadline = tokio::time::Instant::now() + RCLONE_START_TIMEOUT;
+        loop {
+            if tokio::net::UnixStream::connect(&server.socket).await.is_ok() {
+                return Ok(server);
+            }
+            if let Some(status) = server.child.try_wait()? {
+                // give the stderr reader a moment to catch rclone's last words
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let tail = server.stderr.lock().unwrap_or_else(|e| e.into_inner());
+                let why: Vec<&str> = tail.iter().map(|l| strip_rclone_log_prefix(l)).collect();
+                bail!("rclone serve restic {path} stopped ({status}): {}", last_lines(&why.join("\n"), 3));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("rclone serve restic {path} did not start within {} s", RCLONE_START_TIMEOUT.as_secs());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The restic command for `repo`, and the backend that must outlive it.
+    async fn command(&self, repo: &Repo) -> Result<(Command, Backend)> {
+        let mut backend = Backend { url: repo.repository.clone(), repository: repo.repository.clone(), server: None };
         let mut c = Command::new(&self.restic);
-        c.arg("-r")
-            .arg(stdio_safe_repository(&repo.repository).as_ref())
-            .arg("-o")
-            .arg(format!("rclone.program={}", self.rclone.display()))
-            .arg("-o")
-            .arg(format!("rclone.connections={}", repo.connections))
-            .arg("--cache-dir")
+        let safe = stdio_safe_repository(&repo.repository);
+        match (self.rclone_transport, &self.socket_dir, rclone_path(&safe)) {
+            (RcloneTransport::Socket, Some(dir), Some(path)) => {
+                let server = self.start_rclone_server(dir, path).await?;
+                backend.url = format!("rest:http+unix://{}:/", server.socket.display());
+                backend.server = Some(server);
+                c.arg("-r").arg(&backend.url).arg("-o").arg(format!("rest.connections={}", repo.connections));
+            }
+            _ => {
+                c.arg("-r")
+                    .arg(safe.as_ref())
+                    .arg("-o")
+                    .arg(format!("rclone.program={}", self.rclone.display()))
+                    .arg("-o")
+                    .arg(format!("rclone.connections={}", repo.connections));
+            }
+        }
+        c.arg("--cache-dir")
             .arg(&self.cache_dir)
             .env_remove("RESTIC_PASSWORD")
             .env_remove("RESTIC_PASSWORD_COMMAND")
@@ -271,20 +441,22 @@ impl Tools {
         if let Some(rc) = &self.rclone_config {
             c.env("RCLONE_CONFIG", rc);
         }
-        c
+        Ok((c, backend))
     }
 
     /// Short restic call without progress (init, unlock …).
     async fn simple(&self, repo: &Repo, args: &[&str]) -> Result<(i32, String)> {
-        let out = self
-            .command(repo)
-            .args(args)
-            .output()
-            .await
-            .with_context(|| format!("starting {}", self.restic.display()))?;
+        let (mut cmd, backend) = self.command(repo).await?;
+        let out = cmd.args(args).output().await.with_context(|| format!("starting {}", self.restic.display()))?;
         let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stdout));
-        Ok((out.status.code().unwrap_or(-1), hide_overrides(text.trim()).into_owned()))
+        if !out.status.success() {
+            for l in backend.rclone_errors() {
+                text.push('\n');
+                text.push_str(&l);
+            }
+        }
+        Ok((out.status.code().unwrap_or(-1), backend.tidy(text.trim())))
     }
 
     /// Creates a new repo. Fails with `RepoExists` if there's already one there.
@@ -317,7 +489,7 @@ impl Tools {
     where
         F: FnMut(Progress) + Send,
     {
-        let mut cmd = self.command(repo);
+        let (mut cmd, backend) = self.command(repo).await?;
         cmd.arg("backup").arg("--json").arg("--host").arg(&req.host);
         if req.exclude_caches {
             cmd.arg("--exclude-caches");
@@ -386,7 +558,42 @@ impl Tools {
         }
         let status = child.wait().await.context("waiting for restic")?;
         out.exit_code = status.code();
+        if !matches!(out.exit_code, Some(exit::OK | exit::INCOMPLETE)) && !out.cancelled {
+            for l in backend.rclone_errors() {
+                push_tail(&mut out.stderr_tail, l);
+            }
+        }
+        out.tidy(&backend);
         Ok(out)
+    }
+}
+
+fn push_tail(tail: &mut Vec<String>, line: String) {
+    if tail.len() == STDERR_TAIL {
+        tail.remove(0);
+    }
+    tail.push(line);
+}
+
+impl BackupOutcome {
+    fn tidy(&mut self, b: &Backend) {
+        for l in self.stderr_tail.iter_mut().chain(self.error_samples.iter_mut()).chain(self.exit_error.iter_mut()) {
+            *l = b.tidy(l);
+        }
+    }
+}
+
+impl JsonRun {
+    fn tidy(&mut self, b: &Backend) {
+        for l in self
+            .stderr_tail
+            .iter_mut()
+            .chain(self.json_errors.iter_mut())
+            .chain(self.exit_error.iter_mut())
+            .chain(self.last_retry.iter_mut())
+        {
+            *l = b.tidy(l);
+        }
     }
 }
 
@@ -474,7 +681,7 @@ impl Tools {
     where
         F: FnMut(&serde_json::Value) + Send,
     {
-        let mut cmd = self.command(repo);
+        let (mut cmd, backend) = self.command(repo).await?;
         cmd.args(args).arg("--json").stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("starting {}", self.restic.display()))?;
         let pid = child.id();
@@ -544,13 +751,19 @@ impl Tools {
             }
         }
         out.exit_code = child.wait().await.context("waiting for restic")?.code();
+        if out.exit_code != Some(exit::OK) && !out.cancelled {
+            for l in backend.rclone_errors() {
+                push_tail(&mut out.stderr_tail, l);
+            }
+        }
+        out.tidy(&backend);
         Ok(out)
     }
 
     /// Short restic call with JSON on stdout (`--no-lock` for read-only access).
     async fn query_json(&self, repo: &Repo, args: &[&str]) -> Result<String> {
-        let out = self
-            .command(repo)
+        let (mut cmd, backend) = self.command(repo).await?;
+        let out = cmd
             .args(args)
             .arg("--json")
             .stdout(Stdio::piped())
@@ -559,8 +772,12 @@ impl Tools {
             .await
             .with_context(|| format!("starting {}", self.restic.display()))?;
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("restic {}: {}", args.first().unwrap_or(&""), with_hints(last_lines(&hide_overrides(&err), 3)));
+            let mut err = String::from_utf8_lossy(&out.stderr).into_owned();
+            for l in backend.rclone_errors() {
+                err.push('\n');
+                err.push_str(&l);
+            }
+            bail!("restic {}: {}", args.first().unwrap_or(&""), with_hints(backend.tidy(&last_lines(&err, 3))));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -1152,24 +1369,180 @@ mod tests {
         let src = d.path().join("src");
         std::fs::create_dir(&src).unwrap();
         std::fs::write(src.join("a.txt"), "hello").unwrap();
-        let tools = Tools { restic, rclone, rclone_config: Some(conf), cache_dir: d.path().join("cache") };
-        let repo = Repo {
-            repository: format!("rclone:loc:{}/repo", d.path().display()),
-            password_file: d.path().join("sec/repo.password"),
-            connections: 2,
-        };
-        generate_password_file(&repo.password_file).unwrap();
+        generate_password_file(&d.path().join("sec/repo.password")).unwrap();
+        for transport in [RcloneTransport::Stdio, RcloneTransport::Socket] {
+            let tools = Tools {
+                restic: restic.clone(),
+                rclone: rclone.clone(),
+                rclone_config: Some(conf.clone()),
+                cache_dir: d.path().join("cache"),
+                rclone_transport: transport,
+                socket_dir: Some(d.path().join("s")),
+            };
+            let repo = Repo {
+                repository: format!("rclone:loc:{}/repo-{transport:?}", d.path().display()),
+                password_file: d.path().join("sec/repo.password"),
+                connections: 2,
+            };
+            let run = async {
+                tools.init(&repo).await.expect("restic init");
+                let (_tx, cancel) = watch::channel(false);
+                let req =
+                    BackupRequest { paths: vec![src.display().to_string()], host: "test".into(), ..Default::default() };
+                let out = tools.backup(&repo, &req, |_| {}, cancel).await.unwrap();
+                assert_eq!(out.exit_code, Some(0), "{transport:?}: {:?}", out.error_text());
+                assert!(out.summary.and_then(|s| s.snapshot_id).is_some());
+                assert_eq!(tools.snapshots(&repo).await.unwrap().len(), 1);
+            };
+            tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
+        }
+    }
 
-        let run = async {
-            tools.init(&repo).await.expect("restic init");
-            let (_tx, cancel) = watch::channel(false);
-            let req =
-                BackupRequest { paths: vec![src.display().to_string()], host: "test".into(), ..Default::default() };
-            let out = tools.backup(&repo, &req, |_| {}, cancel).await.unwrap();
-            assert_eq!(out.exit_code, Some(0), "{:?}", out.error_text());
-            assert!(out.summary.and_then(|s| s.snapshot_id).is_some());
-            assert_eq!(tools.snapshots(&repo).await.unwrap().len(), 1);
+    #[test]
+    fn rclone_path_of_repository() {
+        assert_eq!(rclone_path("rclone:pcloud:restic/n1"), Some("pcloud:restic/n1"));
+        assert_eq!(rclone_path("rclone::local:/var/tmp/cb/n1"), Some(":local:/var/tmp/cb/n1"));
+        assert_eq!(rclone_path("rclone:"), None);
+        assert_eq!(rclone_path("/srv/restic"), None);
+        assert_eq!(rclone_path("sftp:host:/x"), None);
+    }
+
+    #[test]
+    fn rclone_log_prefix_is_stripped() {
+        assert_eq!(strip_rclone_log_prefix("2026/12/19 17:00:00 ERROR : config: failed"), "ERROR : config: failed");
+        assert_eq!(strip_rclone_log_prefix("Failed to create file system"), "Failed to create file system");
+    }
+
+    #[test]
+    fn messages_show_the_configured_repository() {
+        let b = Backend {
+            url: "rest:http+unix:///s/rclone-1.sock:/".into(),
+            repository: "rclone:pcloud:restic/n1".into(),
+            server: None,
         };
-        tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
+        assert_eq!(
+            b.tidy("Fatal: unable to open repository at rest:http+unix:///s/rclone-1.sock:/: 404"),
+            "Fatal: unable to open repository at rclone:pcloud:restic/n1: 404"
+        );
+        let mut out =
+            JsonRun { exit_error: Some("at rest:http+unix:///s/rclone-1.sock:/".into()), ..Default::default() };
+        out.tidy(&b);
+        assert_eq!(out.exit_error.as_deref(), Some("at rclone:pcloud:restic/n1"));
+    }
+
+    #[test]
+    fn stale_sockets_are_removed() {
+        let d = tempfile::tempdir().unwrap();
+        for f in ["rclone-ab.sock", "job-1.exclude", "other.sock"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        remove_stale_sockets(d.path());
+        let mut left: Vec<String> =
+            std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!(left, ["job-1.exclude", "other.sock"]);
+    }
+
+    /// `rclone serve restic` processes still running for `needle` (a path only this test uses).
+    fn rclone_servers(needle: &str) -> usize {
+        let out = std::process::Command::new("pgrep").args(["-f", needle]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    }
+
+    fn sockets_in(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .map_or(0, |rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".sock")).count())
+    }
+
+    /// End to end with real restic and rclone (`:local` backend); skipped if they are missing.
+    #[tokio::test]
+    async fn socket_transport_end_to_end() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("skipped: restic and rclone needed on PATH");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let socks = d.path().join("s");
+        let tools = Tools {
+            restic,
+            rclone,
+            rclone_config: None,
+            cache_dir: d.path().join("cache"),
+            rclone_transport: RcloneTransport::Socket,
+            socket_dir: Some(socks.clone()),
+        };
+        let stdio = Tools { rclone_transport: RcloneTransport::Stdio, ..tools.clone() };
+        let pw = d.path().join("pw");
+        generate_password_file(&pw).unwrap();
+        let repo_dir = d.path().join("repo");
+        let repo = Repo {
+            repository: format!("rclone::local:{}", repo_dir.display()),
+            password_file: pw.clone(),
+            connections: 4,
+        };
+        let data = d.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("a"), "hello").unwrap();
+        let (_tx, rx) = watch::channel(false);
+        let req = BackupRequest { paths: vec![data.display().to_string()], host: "h".into(), ..Default::default() };
+
+        // a missing repo is reported as such, then created through the socket
+        let out = tools.backup(&repo, &req, |_| {}, rx.clone()).await.unwrap();
+        assert_eq!(out.exit_code, Some(exit::REPO_MISSING), "{:?}", out.error_text());
+        tools.init(&repo).await.unwrap();
+        assert!(repo_dir.join("config").is_file(), "repo lives where the rclone: URL says");
+        let out = tools.backup(&repo, &req, |_| {}, rx.clone()).await.unwrap();
+        assert_eq!(out.exit_code, Some(exit::OK), "{:?}", out.error_text());
+        // the same repo through restic's own rclone backend, and back
+        assert_eq!(stdio.snapshots(&repo).await.unwrap().len(), 1);
+        assert!(stdio.backup(&repo, &req, |_| {}, rx.clone()).await.unwrap().exit_code == Some(exit::OK));
+        assert_eq!(tools.snapshots(&repo).await.unwrap().len(), 2);
+        let run = tools.run_json(&repo, &["check".to_string()], false, |_| {}, rx.clone()).await.unwrap();
+        assert_eq!(run.exit_code, Some(exit::OK), "{}", run.error_text());
+        assert_eq!(sockets_in(&socks), 0, "every call removes its socket");
+
+        // cancel: restic stops, and so does its rclone server
+        let big = d.path().join("big");
+        std::fs::create_dir(&big).unwrap();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15; // xorshift: incompressible, no extra dependency
+        let noise: Vec<u8> = (0..32 << 20)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(big.join("b"), noise).unwrap();
+        let slow = BackupRequest {
+            paths: vec![big.display().to_string()],
+            host: "h".into(),
+            limit_upload_kib: Some(1024),
+            ..Default::default()
+        };
+        let (tx, rx) = watch::channel(false);
+        let t = tools.clone();
+        let r = repo.clone();
+        let job = tokio::spawn(async move { t.backup(&r, &slow, |_| {}, rx).await });
+        let needle = repo_dir.display().to_string();
+        let start = std::time::Instant::now();
+        while rclone_servers(&needle) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(20), "rclone server never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        tx.send(true).unwrap();
+        let out = job.await.unwrap().unwrap();
+        assert!(out.cancelled);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rclone_servers(&needle), 0, "no rclone left running");
+        assert_eq!(sockets_in(&socks), 0, "no socket left behind");
+
+        // a broken remote: rclone's reason, and the repository as configured
+        let bad = Repo { repository: "rclone:nosuchremote:x".into(), ..repo.clone() };
+        let err = tools.snapshots(&bad).await.unwrap_err().to_string();
+        assert!(err.contains("nosuchremote"), "{err}");
+        assert!(!err.contains("http+unix"), "{err}");
+        assert_eq!(sockets_in(&socks), 0);
     }
 }
