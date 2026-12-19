@@ -2075,6 +2075,15 @@ async fn rclone_save(AxState(st): AxState<State>, Form(f): Form<RcloneForm>) -> 
             oauth.join(", ")
         ));
     }
+    let breaking = crate::rclone::stdio_breaking_options(&text);
+    if !breaking.is_empty() {
+        msg.push_str(&format!(
+            ". Note: {} makes rclone print progress or ask questions, which breaks restic's rclone \
+             connection on agents up to 1.0.1 (\"rclone stdio connection already closed\"); newer agents \
+             switch it off – remove it or update those agents.",
+            breaking.join(", ")
+        ));
+    }
     Ok(back("/targets", Some(&msg), None))
 }
 
