@@ -189,6 +189,66 @@
     cmdMsg(e.target, '');
   }, true);
 
+  // ---------------------------------------------------------------- Central rclone.conf
+  // <form data-rclone-conf="URL"> holds one <textarea> that shows the rclone.conf with its
+  // secrets masked, read-only. Its Edit switch [data-conf-edit] loads the plain text from
+  // URL (JSON {text, error}) into the same field and makes it editable; switching it off
+  // puts the masked text back and drops the plain text again.
+  const confPlain = new WeakMap(); // form → plain text as loaded (to spot unsaved edits)
+  const confState = (form, text, err) => {
+    const s = form.querySelector('[data-conf-state]');
+    s.textContent = text;
+    s.classList.toggle('err', !!err);
+  };
+  const confView = (form) => {
+    const ta = form.elements.content;
+    ta.value = ta.defaultValue;
+    ta.readOnly = true;
+    confPlain.delete(form);
+    form.querySelector('.conf-actions').hidden = true;
+    form.querySelector('input[type=file]').value = '';
+    form.querySelector('[data-conf-edit]').checked = false;
+    confState(form, 'Contents – tokens and passwords hidden');
+  };
+  document.addEventListener('change', async (e) => {
+    const sw = e.target;
+    if (!sw.matches?.('[data-conf-edit]')) return;
+    const form = sw.closest('form[data-rclone-conf]');
+    const ta = form.elements.content;
+    if (!sw.checked) {
+      if (confPlain.has(form) && ta.value !== confPlain.get(form)
+          && !confirm('Discard your changes to the rclone.conf?')) { sw.checked = true; return; }
+      confView(form);
+      return;
+    }
+    sw.disabled = true;
+    confState(form, 'Loading…');
+    try {
+      const r = await fetch(form.dataset.rcloneConf, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      if (!sw.checked) return;
+      if (j.error) throw new Error(j.error);
+      confPlain.set(form, j.text);
+      ta.value = j.text;
+      ta.readOnly = false;
+      form.querySelector('.conf-actions').hidden = false;
+      confState(form, 'Editing in plain text – saving replaces the central rclone.conf on all nodes');
+      ta.focus();
+      ta.setSelectionRange(0, 0);
+      ta.scrollTop = 0;
+    } catch (err) {
+      confView(form);
+      confState(form, `Could not load the rclone.conf for editing (${err.message}).`, true);
+    } finally {
+      sw.disabled = false;
+    }
+  });
+  // Back/forward cache: never come back to a page that still shows the plain text.
+  addEventListener('pageshow', (e) => {
+    if (e.persisted) document.querySelectorAll('form[data-rclone-conf]').forEach(confView);
+  });
+
   // ---------------------------------------------------------------- Light/dark theme
   // base.html sets <html data-theme> before the first paint. The sidebar switch saves an
   // explicit choice; without one the theme follows the OS setting, also when it changes.

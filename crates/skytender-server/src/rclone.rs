@@ -541,9 +541,16 @@ pub fn validate(text: &str) -> std::result::Result<(), String> {
                 return Err(format!("Line {}: invalid remote name \"{name}\"", i + 1));
             }
             section = true;
-        } else if line.contains('=') {
+        } else if let Some((k, v)) = line.split_once('=') {
             if !section {
                 return Err(format!("Line {}: entry before the first remote section [name]", i + 1));
+            }
+            if v.trim() == MASK {
+                return Err(format!(
+                    "Line {}: \"{}\" still has the hidden placeholder {MASK} instead of its real value",
+                    i + 1,
+                    k.trim()
+                ));
             }
         } else {
             return Err(format!("Line {}: neither [remote] nor key = value: \"{line}\"", i + 1));
@@ -596,6 +603,9 @@ fn is_secret_key(k: &str) -> bool {
     ["token", "pass", "secret", "key", "credential"].iter().any(|s| k.contains(s))
 }
 
+/// What [`masked`] shows instead of a secret value.
+pub const MASK: &str = "••••••••";
+
 /// Display version with secrets masked.
 pub fn masked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -603,7 +613,8 @@ pub fn masked(text: &str) -> String {
         match line.split_once('=') {
             Some((k, v)) if !line.trim_start().starts_with('[') && is_secret_key(k.trim()) && !v.trim().is_empty() => {
                 out.push_str(k);
-                out.push_str("= ••••••••");
+                out.push_str("= ");
+                out.push_str(MASK);
             }
             _ => out.push_str(line),
         }
@@ -668,6 +679,9 @@ mod tests {
         assert!(validate("[a]\nurl = x\n").unwrap_err().contains("has no type"));
         assert!(validate("[a]\ntype = x\n[a]\ntype = y\n").unwrap_err().contains("duplicated"));
         assert!(validate("<html>\n").unwrap_err().contains("Line 1"));
+        // Saving the masked view would replace the secrets with the placeholder.
+        let e = validate(&masked(SAMPLE)).unwrap_err();
+        assert!(e.contains("Line 3") && e.contains("\"token\"") && e.contains(MASK), "{e}");
     }
 
     #[test]

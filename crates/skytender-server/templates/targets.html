@@ -60,17 +60,21 @@
   {% if !r.nodes.is_empty() %}
   <p class="muted">Distribution: {% for (n, label, class) in r.nodes %}{{ n }} <span class="dot {{ class }}">{{ label }}</span>{% if !loop.last %} · {% endif %}{% endfor %}</p>
   {% endif %}
-  <details{% if reveal %} open{% endif %}>
-    <summary>Show contents {% if reveal %}(plain text – <a href="/targets#rclone">hide secrets</a>){% else %}(tokens and passwords hidden – <a href="/targets?reveal=1#rclone">show plain text</a>){% endif %}</summary>
-    <pre class="conf">{{ r.text }}</pre>
-  </details>
   {% else %}
   <p class="muted">No central rclone.conf yet – each node uses its local one (next to <code>agent.toml</code>, or root's). Upload the rclone.conf that <code>rclone config</code> created on your machine here (path: <code>rclone config file</code>); the server distributes it to all nodes.</p>
   {% endif %}
-  <form method="post" action="/targets/rclone" class="form">
-    <label>Choose file <input type="file" accept=".conf,text/plain" onchange="const f=this.files[0];if(f){f.text().then(t=>{this.form.content.value=t})}"></label>
-    <label>or paste contents <textarea name="content" rows="10" required spellcheck="false" placeholder="[pcloud]&#10;type = pcloud&#10;token = {...}"></textarea></label>
-    <div><button>{% if rclone.is_some() %}Replace and distribute{% else %}Upload and distribute{% endif %}</button></div>
+  <form method="post" action="/targets/rclone" class="form rclone-conf" autocomplete="off"{% if rclone.is_some() %} data-rclone-conf="/p/rclone-conf"{% endif %}>
+    {% if rclone.is_some() %}
+    <div class="conf-head">
+      <span class="muted" data-conf-state>Contents – tokens and passwords hidden</span>
+      <label class="switch"><input type="checkbox" role="switch" data-conf-edit autocomplete="off"> Edit</label>
+    </div>
+    {% endif %}
+    <textarea name="content" rows="14" required spellcheck="false" autocomplete="off" aria-label="rclone.conf"{% if rclone.is_some() %} readonly{% endif %} placeholder="[pcloud]&#10;type = pcloud&#10;token = {...}">{% if let Some(r) = rclone %}{{ r.text }}{% endif %}</textarea>
+    <div class="conf-actions"{% if rclone.is_some() %} hidden{% endif %}>
+      <label>Load from file <input type="file" accept=".conf,text/plain" onchange="const f=this.files[0];if(f){f.text().then(t=>{this.form.content.value=t})}"></label>
+      <div><button>{% if rclone.is_some() %}Save and distribute{% else %}Upload and distribute{% endif %}</button></div>
+    </div>
   </form>
   {% if rclone.is_some() %}
   <form method="post" action="/targets/rclone/delete"

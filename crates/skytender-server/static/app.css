@@ -449,8 +449,25 @@ table.browse td a, table.browse td .file { display: inline-flex; align-items: ce
 table.browse svg.i { color: var(--muted); }
 fieldset.restore { max-width: 760px; margin-top: var(--s4); }
 fieldset.restore label.check { display: flex; gap: var(--s2); align-items: center; }
-pre.conf { font: 12.5px/1.5 var(--mono); background: var(--field); border: 1px solid var(--line); border-radius: var(--r-sm);
-  padding: var(--s3); overflow-x: auto; max-height: 480px; }
+/* Central rclone.conf: one field, read-only with secrets masked until the Edit switch is on */
+.rclone-conf { gap: var(--s3); margin-top: var(--s4); }
+.rclone-conf .conf-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); font-size: var(--fs-sm); }
+.rclone-conf .conf-head [data-conf-state].err { color: var(--err-ink); }
+.rclone-conf textarea { width: 100%; min-height: 220px; resize: vertical; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+.rclone-conf textarea[readonly] { color: var(--muted); background: var(--card); }
+.rclone-conf textarea[readonly]:focus { border-color: var(--line); box-shadow: none; }
+.rclone-conf .conf-actions { display: flex; flex-direction: column; gap: var(--s3); }
+.rclone-conf .conf-actions[hidden] { display: none; }
+/* Toggle switch: <label class="switch"><input type="checkbox" role="switch"> Label</label> */
+label.switch { display: inline-flex; align-items: center; gap: var(--s2); font-weight: 520; cursor: pointer; user-select: none; }
+label.switch input { appearance: none; position: relative; width: 34px; height: 20px; margin: 0; border: 0; border-radius: 999px;
+  background: var(--line); cursor: pointer; transition: background .15s ease; flex: none; }
+label.switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .15s ease; }
+label.switch input:checked { background: var(--accent); }
+label.switch input:checked::after { transform: translateX(14px); }
+label.switch input:disabled { opacity: .5; cursor: progress; }
+label.switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 details summary { cursor: pointer; margin: var(--s3) 0; font-weight: 520; }
 
 /* ------------------------------------------------------------ Narrow screens */
