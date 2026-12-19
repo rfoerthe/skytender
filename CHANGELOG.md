@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+### Summary
+A running backup can be stopped from the node page or with `skytender agent cancel`; a
+stopped backup removes the data it had already uploaded and ends as “cancelled”. The agent
+now reaches rclone through a private Unix socket instead of a pipe, which makes uploads to
+some rclone backends many times faster (filen: about 22 → 346 Mbit/s with 32 connections).
+The central rclone.conf on the Targets page is shown and edited in one field. Fixed: a
+remote with `global.progress = true` no longer breaks its backups, and prune works on
+targets with one connection. Server and agent both changed: update the server first, since
+an older server can't read the new “cancelled” status. Agents of 1.0.x keep working with a
+1.1.0 server, but “Stop” needs a 1.1.0 agent.
+
 ### Added
 - **Stop a running backup:** the node page has a “Stop” button on every running job, and
   `skytender agent cancel <plan>` (or `--job ID`) does the same on the node. restic stops,
@@ -370,7 +383,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/rfoerthe/skytender/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/rfoerthe/skytender/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/rfoerthe/skytender/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/rfoerthe/skytender/compare/v0.8.0...v0.9.0
