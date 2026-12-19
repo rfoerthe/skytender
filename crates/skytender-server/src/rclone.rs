@@ -564,6 +564,29 @@ pub fn validate(text: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// Per-remote options that break restic's `rclone serve restic --stdio` connection:
+/// progress output lands on the protocol's stdout, interactive mode waits for an answer.
+/// Agents from 1.0.2 on switch them off for restic; older agents fail on such a remote.
+const STDIO_BREAKING: [&str; 2] = ["global.progress", "global.interactive"];
+
+/// Settings in the file that break restic on agents up to 1.0.1, as `[remote] key = value`.
+pub fn stdio_breaking_options(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut remote = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            remote = name.trim();
+        } else if let Some((k, v)) = line.split_once('=')
+            && STDIO_BREAKING.contains(&k.trim())
+            // rclone reads booleans like Go's strconv.ParseBool
+            && !matches!(v.trim(), "false" | "False" | "FALSE" | "f" | "F" | "0")
+        {
+            out.push(format!("[{remote}] {} = {}", k.trim(), v.trim()));
+        }
+    }
+    out
+}
+
 /// Keys whose values are secrets (tokens, passwords, keys).
 fn is_secret_key(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
@@ -594,6 +617,14 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "[pcloud]\ntype = pcloud\ntoken = {\"access_token\":\"secret\"}\n\n[kdrive]\ntype = webdav\nurl = https://x.connect.kdrive.infomaniak.com\nuser = me@example.org\npass = obscured\n\n[crypt]\ntype = crypt\nremote = kdrive:enc\npassword = abc\n";
+
+    #[test]
+    fn finds_options_that_break_restic() {
+        let text = "[filen]\ntype = filen\nglobal.transfers = 8\nglobal.progress = true\nglobal.stats_unit = bits\n\n\
+                    [kd]\ntype = webdav\nglobal.progress = false\nglobal.interactive=1\n";
+        assert_eq!(stdio_breaking_options(text), vec!["[filen] global.progress = true", "[kd] global.interactive = 1"]);
+        assert!(stdio_breaking_options(SAMPLE).is_empty());
+    }
 
     #[test]
     fn agent_version_gate() {

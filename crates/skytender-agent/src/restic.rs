@@ -3,6 +3,7 @@
 //! Secrets never end up on the command line: the password comes via
 //! `RESTIC_PASSWORD_FILE` (file 0600), the rclone config via `RCLONE_CONFIG`.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -162,7 +163,7 @@ impl BackupOutcome {
             // nothing but retry notices: the last one is still better than nothing
             lines.extend(self.stderr_tail.last().map(String::as_str));
         }
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        (!lines.is_empty()).then(|| with_hints(lines.join("\n")))
     }
 }
 
@@ -195,6 +196,55 @@ fn ghost_lock_text(msg: &str) -> Option<String> {
     ))
 }
 
+/// restic's message when `rclone serve restic --stdio` stopped answering on its pipe.
+const STDIO_CLOSED: &str = "rclone stdio connection already closed";
+
+/// Adds an explanation to restic errors whose cause isn't obvious from the text.
+fn with_hints(text: String) -> String {
+    if text.contains(STDIO_CLOSED) {
+        return format!(
+            "{text}\n– rclone ended its connection to restic. This usually comes from an option in \
+             the remote's rclone.conf section that makes rclone print to the terminal or wait for \
+             input (such as global.progress = true; Skytender switches off global.progress and \
+             global.interactive itself) or from rclone crashing: check the remote's section and run \
+             `rclone lsd <remote>:` on the node"
+        );
+    }
+    text
+}
+
+/// rclone options under which `rclone serve restic --stdio` cannot work: progress output
+/// goes to stdout and corrupts the protocol on it, interactive mode waits for an answer.
+/// A remote's `global.*` options in rclone.conf beat command-line flags and environment
+/// variables, but options in the connection string beat the config file. Appended to the
+/// remote's name, with the separating comma.
+const STDIO_OVERRIDES: &str = ",global.progress=false,global.interactive=false";
+
+/// The repository with [`STDIO_OVERRIDES`] added to the rclone remote's connection string
+/// (`rclone:remote:path` → `rclone:remote,global.progress=false,…:path`). Other
+/// repositories, and remotes with quoted parameters, are left as they are.
+fn stdio_safe_repository(repository: &str) -> Cow<'_, str> {
+    let Some(rest) = repository.strip_prefix("rclone:") else {
+        return Cow::Borrowed(repository);
+    };
+    // an on-the-fly remote (":local:path") starts with its colon
+    let start = usize::from(rest.starts_with(':'));
+    let Some(end) = rest[start..].find(':').map(|i| i + start) else {
+        return Cow::Borrowed(repository);
+    };
+    let remote = &rest[..end];
+    if remote.len() == start || remote.contains(['"', '\'']) {
+        return Cow::Borrowed(repository);
+    }
+    Cow::Owned(format!("rclone:{remote}{STDIO_OVERRIDES}{}", &rest[end..]))
+}
+
+/// Removes [`STDIO_OVERRIDES`] from restic's output again, so errors show the
+/// repository as it is configured.
+fn hide_overrides(text: &str) -> Cow<'_, str> {
+    if text.contains(STDIO_OVERRIDES) { Cow::Owned(text.replace(STDIO_OVERRIDES, "")) } else { Cow::Borrowed(text) }
+}
+
 const STDERR_TAIL: usize = 30;
 const ERROR_SAMPLES: usize = 10;
 const STOP_GRACE: Duration = Duration::from_secs(30);
@@ -203,7 +253,7 @@ impl Tools {
     fn command(&self, repo: &Repo) -> Command {
         let mut c = Command::new(&self.restic);
         c.arg("-r")
-            .arg(&repo.repository)
+            .arg(stdio_safe_repository(&repo.repository).as_ref())
             .arg("-o")
             .arg(format!("rclone.program={}", self.rclone.display()))
             .arg("-o")
@@ -234,7 +284,7 @@ impl Tools {
             .with_context(|| format!("starting {}", self.restic.display()))?;
         let mut text = String::from_utf8_lossy(&out.stderr).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stdout));
-        Ok((out.status.code().unwrap_or(-1), text.trim().to_string()))
+        Ok((out.status.code().unwrap_or(-1), hide_overrides(text.trim()).into_owned()))
     }
 
     /// Creates a new repo. Fails with `RepoExists` if there's already one there.
@@ -243,7 +293,7 @@ impl Tools {
         match code {
             0 => Ok(()),
             _ if text.contains("already exists") || text.contains("already initialized") => Err(InitError::RepoExists),
-            _ => Err(InitError::Other(last_lines(&text, 3))),
+            _ => Err(InitError::Other(with_hints(last_lines(&text, 3)))),
         }
     }
 
@@ -251,7 +301,7 @@ impl Tools {
     pub async fn unlock(&self, repo: &Repo) -> Result<()> {
         let (code, text) = self.simple(repo, &["unlock"]).await?;
         if code != 0 {
-            bail!("restic unlock: {}", last_lines(&text, 3));
+            bail!("restic unlock: {}", with_hints(last_lines(&text, 3)));
         }
         Ok(())
     }
@@ -381,6 +431,10 @@ impl JsonRun {
         if let Some(t) = self.exit_error.as_deref().and_then(ghost_lock_text) {
             return t;
         }
+        with_hints(self.raw_error_text())
+    }
+
+    fn raw_error_text(&self) -> String {
         if let Some(first) = self.json_errors.first() {
             // first error message, restic's repair hint, final Fatal/exit text
             let mut parts: Vec<&str> = vec![first];
@@ -436,6 +490,7 @@ impl Tools {
             kill_at = Some(tokio::time::Instant::now() + STOP_GRACE);
         }
         let mut handle = |line: &str, is_err: bool, out: &mut JsonRun| {
+            let line = hide_overrides(line);
             let t = line.trim();
             if (t.starts_with('{') || t.starts_with('['))
                 && let Ok(v) = serde_json::from_str::<serde_json::Value>(t)
@@ -505,7 +560,7 @@ impl Tools {
             .with_context(|| format!("starting {}", self.restic.display()))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            bail!("restic {}: {}", args.first().unwrap_or(&""), last_lines(&err, 3));
+            bail!("restic {}: {}", args.first().unwrap_or(&""), with_hints(last_lines(&hide_overrides(&err), 3)));
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -562,6 +617,7 @@ fn signal(pid: Option<u32>, sig: libc::c_int) {
 }
 
 fn handle_line<F: FnMut(Progress)>(line: &str, out: &mut BackupOutcome, on_progress: &mut F, from_stderr: bool) {
+    let line = hide_overrides(line);
     let trimmed = line.trim();
     if trimmed.starts_with('{') {
         match serde_json::from_str::<Message>(trimmed) {
@@ -1027,5 +1083,93 @@ mod tests {
         assert_eq!(std::fs::metadata(p.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_to_string(&p).unwrap().trim().len(), 64);
         assert!(generate_password_file(&p).is_err(), "never overwrite");
+    }
+
+    #[test]
+    fn rclone_repository_gets_stdio_overrides() {
+        let o = ",global.progress=false,global.interactive=false";
+        assert_eq!(stdio_safe_repository("rclone:filen:restic/odin"), format!("rclone:filen{o}:restic/odin"));
+        assert_eq!(stdio_safe_repository("rclone:kd,vendor=other:a/b"), format!("rclone:kd,vendor=other{o}:a/b"));
+        assert_eq!(stdio_safe_repository("rclone::local:/srv/repo"), format!("rclone::local{o}:/srv/repo"));
+        assert_eq!(stdio_safe_repository("rclone:x:"), format!("rclone:x{o}:"));
+        // left alone: other backends, no remote, quoted parameters
+        for r in ["/srv/repo", "s3:host/bucket", "rclone:nocolon", "rclone::nopath", "rclone:k,p=\"a:b\":c"] {
+            assert_eq!(stdio_safe_repository(r), r);
+        }
+        // restic's messages show the repository as configured
+        let msg = format!("Fatal: unable to open repository at rclone:filen{o}:restic/odin: boom");
+        assert_eq!(hide_overrides(&msg), "Fatal: unable to open repository at rclone:filen:restic/odin: boom");
+        let (out, _) = feed(&[(&msg, true)]);
+        assert_eq!(out.error_text().unwrap(), "Fatal: unable to open repository at rclone:filen:restic/odin: boom");
+    }
+
+    #[test]
+    fn closed_rclone_connection_points_at_the_config() {
+        let (out, _) = feed(&[
+            ("Load(<config/0000000000>, 0, 0) failed: rclone stdio connection already closed", true),
+            ("Fatal: circuit breaker open for file <key/1d7b>", true),
+            (
+                r#"{"message_type":"exit_error","code":1,"message":"unable to create lock in backend: rclone stdio connection already closed"}"#,
+                true,
+            ),
+        ]);
+        let text = out.error_text().unwrap();
+        assert!(
+            text.starts_with(
+                "Fatal: circuit breaker open for file <key/1d7b>\nunable to create lock in backend: rclone stdio \
+                 connection already closed\n– rclone ended its connection"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("global.progress = true"), "{text}");
+
+        let mut run = JsonRun::default();
+        run.push_json_error(true, "unable to create lock in backend: rclone stdio connection already closed");
+        assert!(run.error_text().contains("rclone.conf section"), "{}", run.error_text());
+
+        // other errors stay as they are
+        let mut run = JsonRun::default();
+        run.push_json_error(true, "repository contains errors");
+        assert_eq!(run.error_text(), "repository contains errors");
+    }
+
+    fn on_path(name: &str) -> Option<PathBuf> {
+        std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    }
+
+    /// End to end with the real restic and rclone (skipped when they're missing): a
+    /// remote with `global.progress = true` (and `global.interactive = true`) in its
+    /// rclone.conf section used to break every restic call against it.
+    #[tokio::test]
+    async fn backup_works_despite_remote_global_progress() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("restic or rclone not on PATH – skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let conf = d.path().join("rclone.conf");
+        std::fs::write(&conf, "[loc]\ntype = local\nglobal.progress = true\nglobal.interactive = true\n").unwrap();
+        let src = d.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "hello").unwrap();
+        let tools = Tools { restic, rclone, rclone_config: Some(conf), cache_dir: d.path().join("cache") };
+        let repo = Repo {
+            repository: format!("rclone:loc:{}/repo", d.path().display()),
+            password_file: d.path().join("sec/repo.password"),
+            connections: 2,
+        };
+        generate_password_file(&repo.password_file).unwrap();
+
+        let run = async {
+            tools.init(&repo).await.expect("restic init");
+            let (_tx, cancel) = watch::channel(false);
+            let req =
+                BackupRequest { paths: vec![src.display().to_string()], host: "test".into(), ..Default::default() };
+            let out = tools.backup(&repo, &req, |_| {}, cancel).await.unwrap();
+            assert_eq!(out.exit_code, Some(0), "{:?}", out.error_text());
+            assert!(out.summary.and_then(|s| s.snapshot_id).is_some());
+            assert_eq!(tools.snapshots(&repo).await.unwrap().len(), 1);
+        };
+        tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
     }
 }

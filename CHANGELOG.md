@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **A remote with `global.progress = true` in rclone.conf no longer breaks its backups:**
+  restic talks to rclone over its stdin/stdout (`rclone serve restic --stdio`), and a
+  remote's `global.progress = true` made rclone print progress onto that channel. Every
+  restic run against the remote then failed within a second with “rclone stdio connection
+  already closed”. Command-line flags can't override a remote's `global.*` options, so the
+  agent now adds `global.progress=false,global.interactive=false` to the remote's
+  connection string it hands to restic; this also covers a local rclone.conf next to
+  agent.toml. Error texts still show the repository as configured.
+- **“rclone stdio connection already closed” now explains itself:** the job error points
+  at the remote's rclone.conf section and options like `global.progress` as the usual
+  cause. Uploading a central rclone.conf with `global.progress` or `global.interactive`
+  switched on shows a note that agents up to 1.0.1 fail on such a remote.
+
 ## [1.0.1] - 2026-12-07
 
 ### Summary
