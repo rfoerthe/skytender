@@ -20,6 +20,14 @@ All notable changes to this project are documented here. The format is based on
   agents: an older server can't read the new status.
 
 ### Changed
+- **One field for the central rclone.conf:** the Targets page no longer has a separate
+  viewer and paste box. A single field shows the rclone.conf read-only with tokens and
+  passwords hidden; the “Edit” switch loads the plain text (with the current tokens) into
+  the same field to edit it, load a file into it and save it. Switching off asks before
+  dropping unsaved edits. The plain text is fetched only on demand (`GET /p/rclone-conf`,
+  never cached, logged) and is no longer reachable via `/targets?reveal=1`. Saving text
+  that still contains the hidden placeholder `••••••••` is refused instead of overwriting
+  the secrets.
 - **Faster uploads to some rclone remotes:** the agent no longer lets restic start rclone
   itself and talk to it through a pipe. For each restic call it now runs `rclone serve
   restic` on a private Unix socket in its state directory (`tmp/`) and points restic at it

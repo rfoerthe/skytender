@@ -67,6 +67,7 @@ pub fn router(st: State) -> Router {
         .route("/settings/emergency-kit", post(settings_kit))
         .route("/p/banner", get(banner))
         .route("/p/cron", get(cron_hint_json))
+        .route("/p/rclone-conf", get(rclone_conf_plain))
         .route("/logout", post(logout))
         .route_layer(middleware::from_fn_with_state(st.clone(), require_login));
     Router::new()
@@ -1079,7 +1080,6 @@ struct TargetsTpl {
     flash: Flash,
     targets: Vec<TargetRow>,
     rclone: Option<RcloneView>,
-    reveal: bool,
 }
 
 /// Central rclone.conf for display.
@@ -1093,7 +1093,7 @@ struct RcloneView {
     token_error: bool,
     /// Preselected remote in the "new token" form.
     token_default: String,
-    /// Text with the current tokens (secrets masked unless `reveal`).
+    /// Text with the current tokens, secrets masked (the edit switch loads the plain text).
     text: String,
     /// Node, state, badge class.
     nodes: Vec<(String, String, &'static str)>,
@@ -1103,7 +1103,6 @@ struct RcloneView {
 struct TargetsQuery {
     msg: Option<String>,
     err: Option<String>,
-    reveal: Option<u8>,
 }
 
 #[derive(Template)]
@@ -2009,7 +2008,6 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
         .collect();
         targets.push((t.clone(), n, hint, maint));
     }
-    let reveal = q.reveal == Some(1);
     let rclone = match conf {
         None => None,
         Some((text, at)) => {
@@ -2080,15 +2078,34 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
                         (name.clone(), kind, label, class, detail)
                     })
                     .collect(),
-                text: {
-                    let full = crate::rclone::merged(&text, &tokens);
-                    if reveal { full } else { crate::rclone::masked(&full) }
-                },
+                text: crate::rclone::masked(&crate::rclone::merged(&text, &tokens)),
                 nodes,
             })
         }
     };
-    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err }, targets, rclone, reveal })
+    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err }, targets, rclone })
+}
+
+/// The central rclone.conf in plain text (with the current tokens) for the edit switch on
+/// the Targets page, or `error`.
+#[derive(serde::Serialize, Default)]
+struct RcloneConfJson {
+    text: String,
+    error: String,
+}
+
+/// Plain-text rclone.conf for editing. Like [`plan_restic_ls`]: a GET that is never cached
+/// (the SameSite=Strict session cookie keeps other sites out) and logged, because it hands
+/// out the remotes' passwords and tokens.
+async fn rclone_conf_plain(AxState(st): AxState<State>) -> WebResult {
+    let body = match crate::rclone::full(&st)? {
+        Some(text) => {
+            tracing::info!("rclone.conf handed out in plain text for editing");
+            RcloneConfJson { text, error: String::new() }
+        }
+        None => RcloneConfJson { error: "There is no central rclone.conf (any more).".into(), ..Default::default() },
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(body)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -2790,6 +2807,38 @@ mod tests {
         assert!(html.contains(r#"<option value=":local" selected>"#), "{html}");
         assert!(html.contains(r#"placeholder="/srv/backup""#));
         assert!(html.contains("upload an rclone.conf"));
+    }
+
+    #[test]
+    fn rclone_conf_is_one_field_masked_until_edit() {
+        let tpl =
+            |rclone| TargetsTpl { nav: "targets", flash: Flash { msg: None, err: None }, targets: vec![], rclone };
+        // No central config: the field is editable right away, with file upload and no switch.
+        let html = tpl(None).render().unwrap();
+        assert_eq!(html.matches(r#"<textarea name="content""#).count(), 1, "{html}");
+        assert!(!html.contains("data-conf-edit") && !html.contains(" readonly"), "{html}");
+        assert!(html.contains(r#"<div class="conf-actions">"#) && html.contains("Upload and distribute"), "{html}");
+
+        // Central config: one read-only field with the masked text, the switch loads the plain text.
+        let conf = "[pcloud]\ntype = pcloud\ntoken = {\"access_token\":\"secret\"}\n";
+        let view = RcloneView {
+            uploaded: String::new(),
+            remotes: vec![],
+            tokens: vec![],
+            token_error: false,
+            token_default: String::new(),
+            text: crate::rclone::masked(conf),
+            nodes: vec![],
+        };
+        let html = tpl(Some(view)).render().unwrap();
+        assert_eq!(html.matches(r#"<textarea name="content""#).count(), 1, "{html}");
+        assert!(html.contains(r#"data-rclone-conf="/p/rclone-conf""#), "{html}");
+        assert!(html.contains(r#"role="switch" data-conf-edit"#) && html.contains(" readonly "), "{html}");
+        assert!(html.contains("token = ••••••••") && !html.contains("secret"), "{html}");
+        assert!(
+            html.contains(r#"<div class="conf-actions" hidden>"#) && html.contains("Save and distribute"),
+            "{html}"
+        );
     }
 
     #[test]
