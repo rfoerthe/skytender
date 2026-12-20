@@ -48,6 +48,9 @@
   </form>
 </dialog>
 
+{#- "Delete" in the plans table: app.js loads /p/nodes/…/plans/…/delete into it. #}
+<dialog class="confirm plan-delete" id="plan-delete" aria-labelledby="plan-delete-title"></dialog>
+
 <div class="node-cols">
 <div class="node-main">
 <div id="node-body" hx-get="/p/nodes/{{ node.id }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-include="#runs-page, #runs-filter">

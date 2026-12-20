@@ -11,7 +11,7 @@ use skytender_pki::net::{Conn, HttpError};
 use skytender_pki::pairing::{self, LABEL_AGENT, LABEL_SERVER};
 use skytender_proto::api::{
     ConfigConflict, LsEntry, ManagedConfig, ManagedSettings, Message, NodeStatus, PairFinishRequest, PairStartRequest,
-    PairStartResponse, RcloneTokens, RestoreRequest, SnapshotInfo,
+    PairStartResponse, RcloneTokens, Reclaimable, RestoreRequest, SnapshotInfo,
 };
 use skytender_proto::event::Event;
 
@@ -331,6 +331,26 @@ pub async fn poll(st: &State, node_id: &str) -> Result<()> {
 pub async fn snapshots(st: &State, node: &NodeRow, target: &str) -> Result<Vec<SnapshotInfo>> {
     let mut conn = connect(st, node, false).await?;
     conn.json(Method::GET, &format!("/v1/targets/{}/snapshots", enc(target)), None::<&()>).await
+}
+
+/// restic works out what a deletion frees by reading the index and the trees of all snapshots
+/// that stay; on slow storage with a cold cache that takes minutes.
+const RECLAIMABLE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// What deleting all backups of a Plan would free (dry run, changes nothing).
+pub async fn reclaimable(st: &State, node: &NodeRow, target: &str, plan: &str) -> Result<Reclaimable> {
+    let mut conn = connect(st, node, false).await?;
+    conn.set_timeout(RECLAIMABLE_TIMEOUT);
+    let path = format!("/v1/targets/{}/plans/{}/reclaimable", enc(target), enc(plan));
+    conn.json(Method::GET, &path, None::<&()>).await
+}
+
+/// Has the Node delete all backups of a Plan (as a job of its own, also retried there).
+pub async fn delete_backups(st: &State, node: &NodeRow, target: &str, plan: &str) -> Result<String> {
+    let mut conn = connect(st, node, false).await?;
+    let path = format!("/v1/targets/{}/plans/{}/delete-backups", enc(target), enc(plan));
+    let m: Message = conn.json(Method::POST, &path, None::<&()>).await?;
+    Ok(m.message)
 }
 
 /// One directory level of a Snapshot.

@@ -421,6 +421,26 @@ dialog.confirm.cmd .row { align-items: center; }
 dialog.confirm.cmd label.reveal { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-size: var(--fs-sm); color: var(--muted); cursor: pointer; }
 dialog.confirm.cmd label.reveal:has(input:disabled) { opacity: .4; cursor: default; }
 
+/* "Delete plan": keep or delete the backups; the second choice brings the facts and the password */
+dialog.plan-delete { width: min(600px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; }
+dialog.plan-delete label.opt { display: flex; align-items: flex-start; gap: var(--s2); margin-top: var(--s3); font-weight: 450; cursor: pointer; }
+dialog.plan-delete label.opt.off { cursor: default; color: var(--muted); }
+dialog.plan-delete label.opt input { margin-top: 3px; width: auto; flex: none; }
+dialog.plan-delete .opt .sub { display: block; color: var(--muted); font-size: var(--fs-sm); }
+dialog.plan-delete .spinner { display: inline-block; width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; }
+dialog.plan-delete dl.del-info { display: grid; grid-template-columns: max-content 1fr; gap: 6px var(--s4); margin: var(--s3) 0 0 24px; padding: var(--s3);
+  font-size: var(--fs-sm); background: var(--field); border: 1px solid var(--line); border-radius: var(--r-sm); }
+dialog.plan-delete dl.del-info dt { color: var(--muted); }
+dialog.plan-delete dl.del-info dd { margin: 0; overflow-wrap: anywhere; }
+dialog.plan-delete .del-confirm { margin: var(--s3) 0 0 24px; display: flex; flex-direction: column; gap: var(--s3); }
+dialog.plan-delete p.note { display: flex; align-items: flex-start; gap: var(--s2); font-size: var(--fs-sm); }
+dialog.plan-delete p.note svg.i { flex: none; margin-top: 2px; }
+dialog.plan-delete p.note.warn { color: var(--warn-ink); }
+dialog.plan-delete .del-err { color: var(--err-ink); font-size: var(--fs-sm); margin: var(--s2) 0 0 24px; }
+dialog.plan-delete .del-err:empty { display: none; }
+dialog.plan-delete form:not(:has(input[value=delete]:checked)) :is(.del-confirm, button.ok .del),
+dialog.plan-delete form:has(input[value=delete]:checked) button.ok .keep { display: none; }
+
 /* ------------------------------------------------------------ Toasts */
 .toasts { position: fixed; right: var(--s6); bottom: var(--s6); z-index: 100; display: flex; flex-direction: column; gap: var(--s2);
   width: min(380px, calc(100vw - 32px)); pointer-events: none; }

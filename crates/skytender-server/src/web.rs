@@ -1,6 +1,6 @@
 //! Web UI: server-rendered (askama), live sections via htmx.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use askama::Template;
 use axum::Router;
@@ -13,7 +13,7 @@ use chrono::{DateTime, Local, Utc};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use skytender_agent::config::validate;
-use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
+use skytender_proto::api::{OVERWRITE_MODES, Reclaimable, RestoreRequest, SnapshotInfo};
 use skytender_proto::config::{
     AgentConfig, BandwidthRule, Conditions, Maintenance, Plan, Retention, Schedule, Source, Target,
 };
@@ -52,6 +52,9 @@ pub fn router(st: State) -> Router {
         .route("/nodes/{id}/plans/new", get(plan_new).post(plan_create))
         .route("/nodes/{id}/plans/{name}", get(plan_edit).post(plan_update))
         .route("/nodes/{id}/plans/{name}/delete", post(plan_delete))
+        .route("/p/nodes/{id}/plans/{name}/delete", get(plan_delete_dialog))
+        .route("/p/nodes/{id}/plans/{name}/delete/backups", get(plan_delete_backups))
+        .route("/p/nodes/{id}/plans/{name}/delete/space", get(plan_delete_space))
         .route("/targets", get(targets_page))
         .route("/targets/new", get(target_new).post(target_create))
         .route("/targets/rclone", post(rclone_save))
@@ -582,7 +585,11 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
         _ if r.cancelling => "cancelling …".into(),
         _ => detail,
     };
-    let plan = if r.kind == JobKind::Backup { r.plan.clone() } else { r.kind.label().to_string() };
+    let plan = match r.kind {
+        JobKind::Backup => r.plan.clone(),
+        JobKind::Delete => format!("{} of {}", r.kind.label(), deleted_plan(&r.plan)),
+        _ => r.kind.label().to_string(),
+    };
     RunView {
         job_id: r.job_id,
         plan,
@@ -595,6 +602,11 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
     }
 }
 
+/// Plan name from the key of a [`JobKind::Delete`] job (`delete:<plan>`).
+fn deleted_plan(key: &str) -> &str {
+    key.strip_prefix("delete:").unwrap_or(key)
+}
+
 fn stop_note(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Backup => {
@@ -603,6 +615,10 @@ fn stop_note(kind: JobKind) -> &'static str {
              access to the repo and can take a few minutes."
         }
         JobKind::Restore => "restic stops. Files restored so far stay in the destination folder.",
+        JobKind::Delete => {
+            "restic stops and doesn't try again. Backups it has already removed are gone; their space \
+             is freed when the target is next cleaned up."
+        }
         _ => "restic stops. The repo stays consistent; the next run does the work.",
     }
 }
@@ -781,7 +797,11 @@ fn job_view(node: &str, j: &JobRecord) -> JobView {
     let (status, status_class) = status_label(Some(j.status));
     JobView {
         id: j.id,
-        plan: if j.kind == JobKind::Backup { j.plan.clone() } else { format!("{} · {}", j.kind.label(), j.target) },
+        plan: match j.kind {
+            JobKind::Backup => j.plan.clone(),
+            JobKind::Delete => format!("{} · {}", j.kind.label(), deleted_plan(&j.plan)),
+            _ => format!("{} · {}", j.kind.label(), j.target),
+        },
         trigger: format!("{}{}", trigger_label(j.trigger), if j.initial { " · initial backup" } else { "" }),
         start: When::at(Some(j.started_at)),
         duration: j.duration_secs.map(|s| fmt_secs(s as u64)).unwrap_or_else(|| "–".into()),
@@ -831,13 +851,14 @@ fn event_view(e: &Event) -> EventView {
                     if *initial { ", initial backup" } else { "" }
                 )
             }
+            JobKind::Delete => format!("Deleting the backups of {} on {target}: started", deleted_plan(plan)),
             k => format!("{} {target}: started ({})", k.label(), trigger_label(*trigger)),
         },
         EventKind::JobFinished { job } => {
-            let what = if job.kind == JobKind::Backup {
-                job.plan.clone()
-            } else {
-                format!("{} {}", job.kind.label(), job.target)
+            let what = match job.kind {
+                JobKind::Backup => job.plan.clone(),
+                JobKind::Delete => format!("Deleting the backups on {}", job.target),
+                _ => format!("{} {}", job.kind.label(), job.target),
             };
             let detail = job.detail.as_deref().map(|d| format!(" – {d}")).unwrap_or_default();
             format!("{what}: {}{detail}", status_label(Some(job.status)).0)
@@ -1420,7 +1441,8 @@ fn filter_plans(with_runs: &[(String, String, String)], plans: &[PlanView]) -> V
             "restore" => crate::db::restore_filter_key(target),
             _ => key.clone(),
         };
-        let label = format!("{} · {target}", kind.parse::<JobKind>().map(|k| k.label()).unwrap_or(kind));
+        let what = if kind == "delete" { deleted_plan(&key) } else { target };
+        let label = format!("{} · {what}", kind.parse::<JobKind>().map(|k| k.label()).unwrap_or(kind));
         tasks.push((key, label));
     }
     backups.sort();
@@ -1914,11 +1936,201 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
     Ok(back(&format!("/nodes/{id}"), Some(&format!("Plan {} saved", plan.name)), None))
 }
 
-async fn plan_delete(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+/// The "Delete plan" dialog. It opens at once and loads what it says about the backups
+/// afterwards: first the snapshots ([`plan_delete_backups`]), then the space they take up
+/// ([`plan_delete_space`], the slow part).
+#[derive(Template)]
+#[template(path = "plan_delete.html")]
+struct PlanDeleteTpl {
+    node_id: String,
+    plan: String,
+    target: String,
+}
+
+/// The choice "also delete the backups", with everything known about them.
+#[derive(Template)]
+#[template(path = "plan_delete_backups.html")]
+struct PlanDeleteBackupsTpl {
+    node_id: String,
+    node_name: String,
+    plan: String,
+    /// Why the backups can't be deleted (then nothing else is shown).
+    unavailable: String,
+    repository: String,
+    count: usize,
+    /// Local date and time of the oldest and the newest snapshot.
+    oldest: String,
+    newest: String,
+    /// Days between them.
+    span_days: i64,
+    paths: Vec<String>,
+    /// Size and number of files of the newest snapshot (empty if unknown).
+    newest_size: String,
+    newest_files: String,
+    /// Snapshots of other plans in the same repo (plan, number); they are kept.
+    others: Vec<(String, usize)>,
+    source: String,
+    /// Plans that back up the same source to another target: plan, target, last success.
+    copies: Vec<(String, String, When)>,
+    /// A backup of the plan is running; it is stopped first.
+    running: bool,
+}
+
+async fn plan_delete_dialog(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let p = plan_defs(&st, &n).into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
+    html(PlanDeleteTpl { node_id: id, plan: name, target: p.target })
+}
+
+/// What the dialog says about the plan's backups.
+fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]) -> PlanDeleteBackupsTpl {
+    let status = n.status.as_ref();
+    let (mine, rest): (Vec<_>, Vec<_>) = snaps.iter().partition(|s| s.plan() == Some(p.name.as_str()));
+    let newest = mine.iter().max_by_key(|s| s.time);
+    let oldest = mine.iter().min_by_key(|s| s.time);
+    let day = |t: DateTime<Utc>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string();
+    let summary = newest.and_then(|s| s.summary.as_ref());
+    let mut paths: Vec<String> = mine.iter().flat_map(|s| s.paths.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    let mut others: BTreeMap<String, usize> = BTreeMap::new();
+    for s in rest {
+        *others.entry(s.plan().unwrap_or("no plan").to_string()).or_default() += 1;
+    }
+    let copies = plan_defs(st, n)
+        .into_iter()
+        .filter(|o| o.name != p.name && o.source == p.source && o.target != p.target)
+        .filter_map(|o| {
+            let last = status?.agent.plans.iter().find(|x| x.name == o.name)?.last_success?;
+            Some((o.name, o.target, When::at(Some(last))))
+        })
+        .collect();
+    PlanDeleteBackupsTpl {
+        node_id: n.id.clone(),
+        node_name: n.display_name().to_string(),
+        plan: p.name.clone(),
+        unavailable: if mine.is_empty() { format!("There are none on {}.", p.target) } else { String::new() },
+        repository: st.db.target(&p.target).ok().flatten().map(|t| t.repository(&n.id)).unwrap_or_default(),
+        count: mine.len(),
+        oldest: oldest.map(|s| day(s.time)).unwrap_or_default(),
+        newest: newest.map(|s| day(s.time)).unwrap_or_default(),
+        span_days: newest.zip(oldest).map(|(a, b)| (a.time - b.time).num_days()).unwrap_or(0),
+        paths,
+        newest_size: summary.map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_default(),
+        newest_files: summary.map(|x| x.total_files_processed.to_string()).unwrap_or_default(),
+        others: others.into_iter().collect(),
+        source: p.source.clone(),
+        copies,
+        running: status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name)),
+    }
+}
+
+async fn plan_delete_backups(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let p = plan_defs(&st, &n).into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
+    let (snaps, unavailable) = if !n.status.as_ref().is_some_and(|s| s.deletes_backups) {
+        (vec![], format!("The agent on {} can't do this yet – update Skytender there first.", n.display_name()))
+    } else {
+        match agents::snapshots(&st, &n, &p.target).await {
+            Ok(s) => (s, String::new()),
+            Err(e) => (vec![], format!("{} couldn't list them: {e:#}", n.display_name())),
+        }
+    };
+    let mut t = delete_backups_view(&st, &n, &p, &snaps);
+    if !unavailable.is_empty() {
+        t.unavailable = unavailable;
+    }
+    html(t)
+}
+
+/// "Space freed" in the dialog: what restic says after a dry run.
+async fn plan_delete_space(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let p = plan_defs(&st, &n).into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
+    Ok(Html(match agents::reclaimable(&st, &n, &p.target, &name).await {
+        Ok(r) => space_text(&r),
+        Err(e) => {
+            tracing::warn!(node = %n.display_name(), plan = %name, "working out the space to free: {e:#}");
+            "couldn't be determined".into()
+        }
+    })
+    .into_response())
+}
+
+fn space_text(r: &Reclaimable) -> String {
+    use skytender_agent::fmt_bytes;
+    match (r.freed, r.remaining) {
+        (Some(f), Some(0)) => format!("<strong>{}</strong> – everything in the repository", fmt_bytes(f)),
+        (Some(f), Some(left)) => {
+            format!("<strong>{}</strong> of {}; {} stay", fmt_bytes(f), fmt_bytes(f + left), fmt_bytes(left))
+        }
+        (Some(f), None) => format!("<strong>{}</strong>", fmt_bytes(f)),
+        (None, _) => "not reported by the restic version on the node".into(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct PlanDeleteForm {
+    /// `delete`: remove the plan's backups too (needs the password).
+    #[serde(default)]
+    backups: String,
+    /// The target the dialog described.
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// Deletes a plan and, if asked to, its backups. Answers htmx (the dialog) with an error text
+/// to show there, or with a redirect to the node page once the plan is gone.
+async fn plan_delete(
+    AxState(st): AxState<State>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(f): Form<PlanDeleteForm>,
+) -> WebResult {
+    let htmx = headers.contains_key("hx-request");
+    let path = format!("/nodes/{id}");
+    let refuse = |msg: &str| {
+        if !htmx {
+            return back(&path, None, Some(msg));
+        }
+        let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
+        Html(msg).into_response()
+    };
+    let done = if f.backups == "delete" {
+        if !auth::verify_password(&f.password, &st.db.setting("admin_hash")?.unwrap_or_default()) {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            return Ok(refuse("Wrong password – nothing was deleted."));
+        }
+        let n = load_node(&st, &id)?;
+        let Some(p) = plan_defs(&st, &n).into_iter().find(|p| p.name == name) else {
+            return Ok(refuse("The plan no longer exists."));
+        };
+        if p.target != f.target {
+            return Ok(refuse(
+                "The plan's target has changed in the meantime – nothing was deleted. Open the dialog again.",
+            ));
+        }
+        // The agent first: it keeps the request, so the plan can go. If it can't take it, the
+        // plan stays and the user can try again.
+        if let Err(e) = agents::delete_backups(&st, &n, &p.target, &name).await {
+            return Ok(refuse(&format!("Nothing was deleted, {} didn't accept it: {e:#}", n.display_name())));
+        }
+        tracing::warn!(node = %n.display_name(), plan = %name, target = %p.target, "plan deleted with all its backups");
+        format!("Plan {name} deleted. Its backups on {} are being removed, see “Recent runs”.", p.target)
+    } else {
+        format!("Plan {name} deleted (repo and snapshots are kept)")
+    };
     st.db.delete_item(&id, "plan", &name)?;
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
-    Ok(back(&format!("/nodes/{id}"), Some(&format!("Plan {name} deleted (repo and snapshots are kept)")), None))
+    let mut r = back(&path, Some(&done), None);
+    if htmx && let Some(to) = r.headers_mut().remove(header::LOCATION) {
+        r = StatusCode::OK.into_response();
+        r.headers_mut().insert("HX-Redirect", to);
+    }
+    Ok(r)
 }
 
 // ------------------------------------------------------------------ Targets
@@ -2968,6 +3180,64 @@ mod runs_tests {
         );
         assert_eq!(opts[3].0, "prune:kdrive");
         assert_eq!(opts[4].0, "restore@kdrive");
+    }
+
+    #[test]
+    fn deletions_are_named_after_the_plan() {
+        let with_runs = vec![("delete:home".to_string(), "delete".to_string(), "pcloud".to_string())];
+        assert_eq!(filter_plans(&with_runs, &[]), [("delete:home".to_string(), "Delete backups · home".to_string())]);
+    }
+
+    fn delete_dialog(count: usize) -> PlanDeleteBackupsTpl {
+        PlanDeleteBackupsTpl {
+            node_id: "n1".into(),
+            node_name: "nas".into(),
+            plan: "home".into(),
+            unavailable: String::new(),
+            repository: "rclone:pcloud:backup/n1".into(),
+            count,
+            oldest: "2026-01-02 01:00".into(),
+            newest: "2026-12-19 01:00".into(),
+            span_days: 351,
+            paths: vec!["/home".into()],
+            newest_size: "1.0 GiB".into(),
+            newest_files: "12".into(),
+            others: vec![],
+            source: "home".into(),
+            copies: vec![],
+            running: false,
+        }
+    }
+
+    #[test]
+    fn delete_dialog_describes_the_backups() {
+        let html = delete_dialog(14).render().unwrap();
+        for s in ["all 14 snapshots", "2026-01-02 01:00 – 2026-12-19 01:00", "(351 days)", "its only backups"] {
+            assert!(html.contains(s), "{s}: {html}");
+        }
+        assert!(html.contains("empty afterwards") && html.contains(r#"type="password""#), "{html}");
+
+        let mut t = delete_dialog(1);
+        t.others = vec![("docs".into(), 3), ("etc".into(), 2)];
+        t.copies = vec![("home-2".into(), "kdrive".into(), When::default())];
+        let html = t.render().unwrap();
+        assert!(html.contains("the only snapshot") && html.contains("docs (3), etc (2) – kept"), "{html}");
+        assert!(html.contains("home-2 on kdrive") && !html.contains("its only backups"), "{html}");
+
+        // Nothing to choose, and no password field, when the backups can't be deleted.
+        let mut t = delete_dialog(0);
+        t.unavailable = "There are none on pcloud.".into();
+        let html = t.render().unwrap();
+        assert!(html.contains("There are none on pcloud."), "{html}");
+        assert!(!html.contains("password") && !html.contains(r#"value="delete""#), "{html}");
+    }
+
+    #[test]
+    fn freed_space_text() {
+        let r = |freed, remaining| space_text(&Reclaimable { snapshots: 1, freed, remaining });
+        assert!(r(Some(2048), Some(0)).contains("everything in the repository"));
+        assert!(r(Some(1 << 20), Some(1 << 20)).contains("of 2.0 MiB"), "{}", r(Some(1 << 20), Some(1 << 20)));
+        assert!(r(None, None).contains("not reported"));
     }
 
     #[test]

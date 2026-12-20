@@ -17,7 +17,7 @@ The agent's scheduler now schedules **tasks**: every backup plan, plus three mai
 - The schedules are attached to the **target** and apply to every node repo on that target. You set them in the target form; leaving one empty disables that task.
 - Maintenance only starts **after the first successful backup** to that target. Until then, it shows "waiting for first backup".
 - Maintenance adopts the **strictest laptop conditions** of the plans using the target: AC power if any plan requires it, the highest battery level and the longest wake delay.
-- `forget` only works on snapshots of its own host and plan. Snapshots of deleted plans and foreign snapshots are left untouched. A plan with retention 0/0/0/0 is never thinned out.
+- `forget` only works on snapshots of its own host and plan. Snapshots of deleted plans (unless deleted along with the plan, see below) and foreign snapshots are left untouched. A plan with retention 0/0/0/0 is never thinned out.
 - Restores run immediately, even beyond `max_parallel_jobs` and in parallel with a backup. They only wait while maintenance is running in the same repo (`prune` takes an exclusive lock).
 
 ### Snapshot browser and restore (web UI)
@@ -30,12 +30,24 @@ The agent's scheduler now schedules **tasks**: every backup plan, plus three mai
   - **Existing files:** `never` (default), `if-newer`, `if-changed` or `always`.
   - The restore runs as a job with progress and shows up in the history with its result, e.g. "21 file(s), 2.7 MiB → /var/tmp/skytender-restore/…".
 
+### Deleting a plan with its backups
+
+"Delete" in the plans table asks whether to keep the plan's backups. Deleting them needs the admin password.
+
+- **Dialog:** the snapshots come from the live list, the space to be freed from `restic forget --prune --dry-run --no-lock` for exactly these snapshots. That can take minutes on slow storage, so it is loaded separately and you don't have to wait for it.
+- **Order:** the agent accepts the request and stores it in its database, then the server deletes the plan. If the agent is offline or refuses, nothing is deleted.
+- **Job `delete:<plan>`:** `forget <snapshot IDs>`, then `prune`. It runs alone on the repo, also without restores. A running backup of the plan is cancelled first.
+- **What goes:** snapshots whose plan tag is this plan's, taken up to the time of the request. A new plan of the same name keeps its own. Other plans' snapshots, and data they share, stay. The repo and its password stay too.
+- **Interruptions:** after an agent restart the job starts again; after a failure it is retried with `retry_delay`, up to `max_retries` times. "Stop" ends it for good.
+
 ### Agent API (new)
 
 | Method | Path | Access |
 |---|---|---|
 | GET | `/v1/targets/{target}/snapshots` | server/standby |
 | GET | `/v1/targets/{target}/snapshots/{id}/ls?path=` | server/standby |
+| GET | `/v1/targets/{target}/plans/{plan}/reclaimable` | server/standby |
+| POST | `/v1/targets/{target}/plans/{plan}/delete-backups` | server only |
 | POST | `/v1/restore` | server only |
 | POST | `/v1/maintenance/{target}/{prune\|check\|verify}/run` | server only |
 

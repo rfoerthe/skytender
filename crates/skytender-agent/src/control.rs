@@ -42,6 +42,11 @@ pub enum Request {
     Restore {
         request: Box<skytender_proto::api::RestoreRequest>,
     },
+    /// Delete all backups of a plan from a target (the plan itself is the server's business).
+    DeleteBackups {
+        plan: String,
+        target: String,
+    },
     /// Access details for a repo (for the snapshot list and browser).
     RepoAccess {
         target: String,

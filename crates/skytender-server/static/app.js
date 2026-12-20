@@ -189,6 +189,35 @@
     cmdMsg(e.target, '');
   }, true);
 
+  // ---------------------------------------------------------------- Delete plan dialog
+  // button[data-plan-delete=URL] in the plans table loads the form from URL into
+  // dialog#plan-delete. The form itself is plain htmx: it fetches what it says about the
+  // backups and posts to the server, which answers with an error text or a redirect.
+  // Closing the dialog empties it (typed password included).
+  const showPlanDelete = (dlg) => {
+    if (dlg.open) return;
+    dlg.showModal();
+    dlg.querySelector('[data-dialog-close]')?.focus();
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-plan-delete]');
+    const dlg = document.getElementById('plan-delete');
+    if (b && dlg?.showModal) {
+      await htmx.ajax('GET', b.dataset.planDelete, { source: dlg, target: dlg, swap: 'innerHTML' });
+      if (dlg.querySelector('form')) showPlanDelete(dlg);
+    }
+    e.target.closest('[data-dialog-close]')?.closest('dialog').close();
+  });
+  document.addEventListener('change', (e) => {
+    if (!e.target.matches?.('#plan-delete input[name=backups]')) return;
+    const dlg = e.target.closest('dialog');
+    dlg.querySelector('.del-err').textContent = '';
+    if (e.target.value === 'delete') dlg.querySelector('input[name=password]').focus();
+  });
+  document.addEventListener('close', (e) => {
+    if (e.target.id === 'plan-delete') e.target.replaceChildren();
+  }, true);
+
   // ---------------------------------------------------------------- Central rclone.conf
   // <form data-rclone-conf="URL"> holds one <textarea> that shows the rclone.conf with its
   // secrets masked, read-only. Its Edit switch [data-conf-edit] loads the plain text from

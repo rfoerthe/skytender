@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Delete a plan together with its backups:** “Delete” in the plans table now opens a dialog
+  that asks whether to keep the plan's backups (as before) or delete them too. For the
+  latter it shows the repository, the number of snapshots, the period they cover, the space
+  that becomes free (worked out by restic in a dry run: data that other plans' snapshots
+  also use doesn't count), the size of the newest backup, the folders, the other plans in the
+  same repository (their snapshots are kept) and whether another plan has a copy of the same
+  source on another target, with a warning if there is none. The admin password confirms it.
+  The agent then stops a running backup of the plan, deletes the plan's snapshots (`restic
+  forget`) and frees the space (`prune`). The job shows up under “Recent runs” as “Delete
+  backups”; it resumes after a restart of the agent and is retried after a failure like a
+  backup. The repository itself stays, even if it is empty. Agent API: `GET
+  /v1/targets/{target}/plans/{plan}/reclaimable`, `POST …/delete-backups` (role server).
+  Update the server (and a standby) before the agents; with an older agent the dialog only
+  offers to keep the backups.
+
 ## [1.1.0] - 2026-12-19
 
 ### Summary
