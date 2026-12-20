@@ -1996,13 +1996,55 @@ struct PlanDeleteBackupsTpl {
     /// Size and number of files of the newest snapshot (empty if unknown).
     newest_size: String,
     newest_files: String,
-    /// Snapshots of other plans in the same repo (plan, number); they are kept.
+    /// Snapshots of the node's other plans in the same repo (plan, number); they are kept.
     others: Vec<(String, usize)>,
+    /// Snapshots of plans that are gone; can be deleted along with the plan's own.
+    leftovers: Vec<Leftover>,
     source: String,
     /// Plans that back up the same source to another target: plan, target, last success.
     copies: Vec<(String, String, When)>,
     /// A backup of the plan is running; it is stopped first.
     running: bool,
+}
+
+/// Snapshots in a node's repo whose plan no longer exists on the node (deleted without its
+/// backups, or renamed). No retention rule covers them, and they keep the data they share
+/// with other snapshots in the repo.
+#[derive(Debug, PartialEq)]
+struct Leftover {
+    plan: String,
+    count: usize,
+    /// Local date and time of the oldest and the newest snapshot.
+    oldest: String,
+    newest: String,
+    /// They cover a folder that is also in the backups being deleted.
+    same_paths: bool,
+}
+
+fn snapshot_day(t: DateTime<Utc>) -> String {
+    t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// [`Leftover`]s among `snaps`, by plan name. `plans`: the names of the node's plans;
+/// `paths`: the folders in the backups being deleted. Snapshots without a plan tag weren't
+/// made by Skytender and are never offered.
+fn leftovers(snaps: &[&SnapshotInfo], plans: &[String], paths: &[String]) -> Vec<Leftover> {
+    let mut by_plan: BTreeMap<&str, Vec<&SnapshotInfo>> = BTreeMap::new();
+    for &s in snaps {
+        if let Some(p) = s.plan().filter(|p| !plans.iter().any(|x| x == p)) {
+            by_plan.entry(p).or_default().push(s);
+        }
+    }
+    by_plan
+        .into_iter()
+        .map(|(plan, v)| Leftover {
+            plan: plan.to_string(),
+            count: v.len(),
+            oldest: v.iter().map(|s| s.time).min().map(snapshot_day).unwrap_or_default(),
+            newest: v.iter().map(|s| s.time).max().map(snapshot_day).unwrap_or_default(),
+            same_paths: v.iter().any(|s| s.paths.iter().any(|p| paths.contains(p))),
+        })
+        .collect()
 }
 
 async fn plan_delete_dialog(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
@@ -2017,13 +2059,14 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
     let (mine, rest): (Vec<_>, Vec<_>) = snaps.iter().partition(|s| s.plan() == Some(p.name.as_str()));
     let newest = mine.iter().max_by_key(|s| s.time);
     let oldest = mine.iter().min_by_key(|s| s.time);
-    let day = |t: DateTime<Utc>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string();
     let summary = newest.and_then(|s| s.summary.as_ref());
     let mut paths: Vec<String> = mine.iter().flat_map(|s| s.paths.clone()).collect();
     paths.sort();
     paths.dedup();
+    let plans: Vec<String> = plan_defs(st, n).into_iter().map(|p| p.name).collect();
+    let leftovers = leftovers(&rest, &plans, &paths);
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for s in rest {
+    for s in rest.iter().filter(|s| !leftovers.iter().any(|l| s.plan() == Some(l.plan.as_str()))) {
         *others.entry(s.plan().unwrap_or("no plan").to_string()).or_default() += 1;
     }
     let copies = plan_defs(st, n)
@@ -2041,13 +2084,14 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
         unavailable: if mine.is_empty() { format!("There are none on {}.", p.target) } else { String::new() },
         repository: st.db.target(&p.target).ok().flatten().map(|t| t.repository(&n.id)).unwrap_or_default(),
         count: mine.len(),
-        oldest: oldest.map(|s| day(s.time)).unwrap_or_default(),
-        newest: newest.map(|s| day(s.time)).unwrap_or_default(),
+        oldest: oldest.map(|s| snapshot_day(s.time)).unwrap_or_default(),
+        newest: newest.map(|s| snapshot_day(s.time)).unwrap_or_default(),
         span_days: newest.zip(oldest).map(|(a, b)| (a.time - b.time).num_days()).unwrap_or(0),
         paths,
         newest_size: summary.map(|x| skytender_agent::fmt_bytes(x.total_bytes_processed)).unwrap_or_default(),
         newest_files: summary.map(|x| x.total_files_processed.to_string()).unwrap_or_default(),
         others: others.into_iter().collect(),
+        leftovers,
         source: p.source.clone(),
         copies,
         running: status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name)),
@@ -2098,16 +2142,31 @@ fn space_text(r: &Reclaimable) -> String {
     }
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 struct PlanDeleteForm {
     /// `delete`: remove the plan's backups too (needs the password).
-    #[serde(default)]
     backups: String,
     /// The target the dialog described.
-    #[serde(default)]
     target: String,
-    #[serde(default)]
     password: String,
+    /// Plans that are gone and whose snapshots are to be deleted as well ([`Leftover`]).
+    leftovers: Vec<String>,
+}
+
+impl PlanDeleteForm {
+    fn from_fields(fields: Vec<(String, String)>) -> Self {
+        let mut f = PlanDeleteForm::default();
+        for (k, v) in fields {
+            match k.as_str() {
+                "backups" => f.backups = v,
+                "target" => f.target = v,
+                "password" => f.password = v,
+                "leftover" if !f.leftovers.contains(&v) => f.leftovers.push(v),
+                _ => {}
+            }
+        }
+        f
+    }
 }
 
 /// Deletes a plan and, if asked to, its backups. Answers htmx (the dialog) with an error text
@@ -2116,8 +2175,9 @@ async fn plan_delete(
     AxState(st): AxState<State>,
     Path((id, name)): Path<(String, String)>,
     headers: HeaderMap,
-    Form(f): Form<PlanDeleteForm>,
+    Form(fields): Form<Vec<(String, String)>>,
 ) -> WebResult {
+    let f = PlanDeleteForm::from_fields(fields);
     let htmx = headers.contains_key("hx-request");
     let path = format!("/nodes/{id}");
     let refuse = |msg: &str| {
@@ -2133,9 +2193,13 @@ async fn plan_delete(
             return Ok(refuse("Wrong password – nothing was deleted."));
         }
         let n = load_node(&st, &id)?;
-        let Some(p) = plan_defs(&st, &n).into_iter().find(|p| p.name == name) else {
+        let plans = plan_defs(&st, &n);
+        let Some(p) = plans.iter().find(|p| p.name == name) else {
             return Ok(refuse("The plan no longer exists."));
         };
+        if let Some(l) = f.leftovers.iter().find(|l| plans.iter().any(|p| p.name == **l)) {
+            return Ok(refuse(&format!("There is a plan {l} again – nothing was deleted. Open the dialog again.")));
+        }
         if p.target != f.target {
             return Ok(refuse(
                 "The plan's target has changed in the meantime – nothing was deleted. Open the dialog again.",
@@ -2147,7 +2211,20 @@ async fn plan_delete(
             return Ok(refuse(&format!("Nothing was deleted, {} didn't accept it: {e:#}", n.display_name())));
         }
         tracing::warn!(node = %n.display_name(), plan = %name, target = %p.target, "plan deleted with all its backups");
-        format!("Plan {name} deleted. Its backups on {} are being removed, see “Recent runs”.", p.target)
+        let (mut also, mut failed) = (vec![], vec![]);
+        for l in &f.leftovers {
+            match agents::delete_backups(&st, &n, &p.target, l).await {
+                Ok(_) => {
+                    tracing::warn!(node = %n.display_name(), plan = %l, target = %p.target, "leftover backups deleted too");
+                    also.push(l.as_str());
+                }
+                Err(e) => {
+                    tracing::error!(node = %n.display_name(), plan = %l, "deleting leftover backups: {e:#}");
+                    failed.push(l.as_str());
+                }
+            }
+        }
+        deleted_text(&name, &p.target, &also, &failed)
     } else {
         format!("Plan {name} deleted (repo and snapshots are kept)")
     };
@@ -2160,6 +2237,17 @@ async fn plan_delete(
         r.headers_mut().insert("HX-Redirect", to);
     }
     Ok(r)
+}
+
+/// The message once a plan is gone: `also`/`failed` are the plans whose leftover backups are
+/// being deleted, or couldn't be.
+fn deleted_text(plan: &str, target: &str, also: &[&str], failed: &[&str]) -> String {
+    let also = if also.is_empty() { String::new() } else { format!(" and those left over from {}", also.join(", ")) };
+    let mut t = format!("Plan {plan} deleted. Its backups on {target}{also} are being removed, see “Recent runs”.");
+    if !failed.is_empty() {
+        t.push_str(&format!(" The node didn't accept deleting those left over from {}.", failed.join(", ")));
+    }
+    t
 }
 
 // ------------------------------------------------------------------ Targets
@@ -3347,6 +3435,7 @@ mod runs_tests {
             newest_size: "1.0 GiB".into(),
             newest_files: "12".into(),
             others: vec![],
+            leftovers: vec![],
             source: "home".into(),
             copies: vec![],
             running: false,
@@ -3374,6 +3463,62 @@ mod runs_tests {
         let html = t.render().unwrap();
         assert!(html.contains("There are none on pcloud."), "{html}");
         assert!(!html.contains("password") && !html.contains(r#"value="delete""#), "{html}");
+    }
+
+    #[test]
+    fn finds_snapshots_of_plans_that_are_gone() {
+        let snap = |id: &str, time: &str, tags: &[&str], path: &str| -> SnapshotInfo {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "short_id": id, "time": time, "hostname": "thor", "tags": tags, "paths": [path],
+            }))
+            .unwrap()
+        };
+        let snaps = [
+            snap("1", "2026-11-29T22:16:00Z", &["skytender", "plan:thor-music"], "/music"),
+            snap("2", "2026-11-29T22:20:00Z", &["skytender", "plan:thor-music"], "/music"),
+            snap("3", "2026-12-01T01:00:00Z", &["skytender", "plan:docs"], "/docs"),
+            snap("4", "2026-12-02T01:00:00Z", &["skytender", "plan:old-etc"], "/etc"),
+            snap("5", "2026-12-03T01:00:00Z", &["by hand"], "/music"),
+        ];
+        let refs: Vec<&SnapshotInfo> = snaps.iter().collect();
+        let got = leftovers(&refs, &["music".into(), "docs".into()], &["/music".into()]);
+        let short: Vec<_> = got.iter().map(|l| (l.plan.as_str(), l.count, l.same_paths)).collect();
+        assert_eq!(short, [("old-etc", 1, false), ("thor-music", 2, true)], "neither existing plans nor untagged ones");
+        assert_eq!(got[1].oldest, snapshot_day(snaps[0].time));
+        assert_eq!(got[1].newest, snapshot_day(snaps[1].time));
+    }
+
+    #[test]
+    fn delete_dialog_offers_leftovers() {
+        let left = |plan: &str, count, same_paths| Leftover {
+            plan: plan.into(),
+            count,
+            oldest: "2026-11-29 23:16".into(),
+            newest: "2026-11-29 23:20".into(),
+            same_paths,
+        };
+        let mut t = delete_dialog(1);
+        t.leftovers = vec![left("thor-\"music\"", 2, true), left("old-etc", 1, false)];
+        let html = t.render().unwrap();
+        assert!(html.contains(r#"name="leftover" value="thor-&#34;music&#34;""#), "{html}");
+        assert!(html.contains("2 snapshots of") && html.contains("1 snapshot of"), "{html}");
+        assert_eq!(html.matches("only freed if you delete").count(), 1, "{html}");
+        assert!(!html.contains("checked"), "never preselected: {html}");
+        assert!(!html.contains("empty afterwards"), "{html}");
+        assert!(!delete_dialog(1).render().unwrap().contains("leftover"));
+
+        let fields =
+            [("backups", "delete"), ("target", "t"), ("leftover", "a"), ("leftover", "b, c"), ("leftover", "a")];
+        let f = PlanDeleteForm::from_fields(fields.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!((f.backups.as_str(), f.target.as_str()), ("delete", "t"));
+        assert_eq!(f.leftovers, ["a", "b, c"]);
+
+        assert_eq!(
+            deleted_text("m", "pcloud", &[], &[]),
+            "Plan m deleted. Its backups on pcloud are being removed, see “Recent runs”."
+        );
+        let text = deleted_text("m", "pcloud", &["a"], &["b"]);
+        assert!(text.contains("and those left over from a are being") && text.ends_with("left over from b."), "{text}");
     }
 
     #[test]

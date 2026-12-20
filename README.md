@@ -69,7 +69,7 @@ is down or the laptop is on the road.
 - **Node page:**
   - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left"); schedules read as plain English ("daily at 04:00", "every 4 days"), with the cron expression on hover
   - "Back up now", and "Stop" on a running job: a stopped backup removes the data it had uploaded from the Target
-  - Deleting a plan keeps its backups, or deletes them too: the dialog first shows how many snapshots there are, from when, how much space they free, what else is in the repository and whether another Target has a copy, and then asks for the admin password
+  - Deleting a plan keeps its backups, or deletes them too: the dialog first shows how many snapshots there are, from when, how much space they free, what else is in the repository (including snapshots left over from plans that no longer exist, which it can delete as well) and whether another Target has a copy, and then asks for the admin password
   - A ready-made `restic ls` command per plan (repository, rclone config and password, password masked until asked for) to work with the repo by hand on the Node
   - Maintenance & Snapshots (collapsible) with the Snapshot browser; loading a Snapshot shows a progress card with a Cancel button
   - Recent runs with filters (problems/OK, plan, trigger, period), a search for run number, snapshot ID or error text, and paging. Successful backups that found no changes are hidden unless asked for, a hint points to runs with problems in the last 7 days, and a click on a plan name filters by it, a click on a snapshot ID opens it. The filter is part of the address, so it survives a reload and can be bookmarked
