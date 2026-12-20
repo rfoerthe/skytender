@@ -791,6 +791,28 @@ impl Tools {
         Ok(v)
     }
 
+    /// What deleting the plan's snapshots would free. A dry run without a lock: nothing changes,
+    /// and restic reads only the index and the trees of the snapshots that stay.
+    pub async fn reclaimable(&self, repo: &Repo, plan: &str) -> Result<skytender_proto::api::Reclaimable> {
+        let ids = plan_snapshots(&self.snapshots(repo).await?, plan, chrono::DateTime::<chrono::Utc>::MAX_UTC);
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let mut args = vec!["--no-lock", "forget", "--prune", "--dry-run"];
+        args.extend(ids.iter().map(String::as_str));
+        let text = self.query_json(repo, &args).await?;
+        let summary = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .rfind(|v| v.get("message_type").and_then(|m| m.as_str()) == Some("summary"));
+        let bytes = |key| summary.as_ref().and_then(|s| s.pointer(key)).and_then(|v| v.as_u64());
+        Ok(skytender_proto::api::Reclaimable {
+            snapshots: ids.len(),
+            freed: bytes("/bytes/remove_total"),
+            remaining: bytes("/bytes/remaining"),
+        })
+    }
+
     /// One directory level of a snapshot.
     pub async fn ls(&self, repo: &Repo, snapshot: &str, path: &str) -> Result<Vec<skytender_proto::api::LsEntry>> {
         if !path.starts_with('/') {
@@ -813,6 +835,15 @@ pub fn parse_ls(text: &str, path: &str) -> Vec<skytender_proto::api::LsEntry> {
         .collect();
     out.sort_by(|a, b| (b.kind == "dir").cmp(&(a.kind == "dir")).then_with(|| a.name.cmp(&b.name)));
     out
+}
+
+/// IDs of the plan's snapshots taken up to `until`.
+pub fn plan_snapshots(
+    all: &[skytender_proto::api::SnapshotInfo],
+    plan: &str,
+    until: chrono::DateTime<chrono::Utc>,
+) -> Vec<String> {
+    all.iter().filter(|s| s.plan() == Some(plan) && s.time <= until).map(|s| s.id.clone()).collect()
 }
 
 /// Number of removed snapshots from `restic forget --json`.

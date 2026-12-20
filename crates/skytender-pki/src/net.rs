@@ -86,9 +86,12 @@ pub struct Conn {
     sender: hyper::client::conn::http1::SendRequest<Full<Bytes>>,
     host: String,
     headers: Vec<(http::HeaderName, http::HeaderValue)>,
+    timeout: Duration,
     /// DER of the peer's server certificate.
     pub peer_cert: Vec<u8>,
 }
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Conn {
     pub async fn connect(
@@ -113,7 +116,13 @@ impl Conn {
             tokio::spawn(async move {
                 let _ = conn.await;
             });
-            Ok::<_, anyhow::Error>(Conn { sender, host: server_name.to_string(), headers: Vec::new(), peer_cert })
+            Ok::<_, anyhow::Error>(Conn {
+                sender,
+                host: server_name.to_string(),
+                headers: Vec::new(),
+                timeout: REQUEST_TIMEOUT,
+                peer_cert,
+            })
         };
         tokio::time::timeout(timeout, fut).await.map_err(|_| anyhow!("timed out connecting to {addr}"))?
     }
@@ -122,6 +131,12 @@ impl Conn {
     pub fn set_header(&mut self, name: &'static str, value: &str) -> Result<()> {
         self.headers.push((http::HeaderName::from_static(name), http::HeaderValue::from_str(value)?));
         Ok(())
+    }
+
+    /// How long to wait for the answer to a request (default 60 s), for requests that make the
+    /// peer work for a while.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     pub async fn request(&mut self, method: Method, path: &str, body: Option<Vec<u8>>) -> Result<(StatusCode, Bytes)> {
@@ -134,7 +149,7 @@ impl Conn {
         }
         let req = b.body(Full::new(Bytes::from(body.unwrap_or_default())))?;
         self.sender.ready().await?;
-        let resp = tokio::time::timeout(Duration::from_secs(60), self.sender.send_request(req))
+        let resp = tokio::time::timeout(self.timeout, self.sender.send_request(req))
             .await
             .map_err(|_| anyhow!("timed out on {path}"))??;
         let status = resp.status();

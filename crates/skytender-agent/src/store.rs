@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use skytender_proto::config::Target;
 use skytender_proto::event::{Event, EventKind};
 use skytender_proto::status::{JobKind, JobRecord, JobStatus, Trigger};
 
@@ -50,6 +52,10 @@ CREATE TABLE IF NOT EXISTS events (
     ts   TEXT NOT NULL,
     body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS deletions (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL
+);
 "#;
 
 /// Columns added after phase 1.
@@ -65,6 +71,20 @@ fn migrate(c: &Connection) -> Result<()> {
         c.execute_batch("ALTER TABLE jobs ADD COLUMN detail TEXT")?;
     }
     Ok(())
+}
+
+/// Request to delete all backups of a plan. Kept in the database until it is done, because
+/// the server drops the plan (and maybe the target) from the configuration right away: the
+/// request has everything it needs and survives a restart of the agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Deletion {
+    pub plan: String,
+    pub target: Target,
+    /// Only snapshots up to this time are deleted: a new plan of the same name keeps its own.
+    pub requested_at: DateTime<Utc>,
+    /// Earliest start (retry after a failure).
+    pub not_before: DateTime<Utc>,
+    pub failures: u32,
 }
 
 pub struct Store {
@@ -156,7 +176,7 @@ impl Store {
             params![kind.as_str(), plan, target, trigger.as_str(), initial, ts(started_at)],
         )?;
         let id = tx.last_insert_rowid();
-        if kind == JobKind::Restore {
+        if matches!(kind, JobKind::Restore | JobKind::Delete) {
             tx.commit()?;
             return Ok(id);
         }
@@ -202,7 +222,7 @@ impl Store {
                 j.detail,
             ],
         )?;
-        if j.kind == JobKind::Restore {
+        if matches!(j.kind, JobKind::Restore | JobKind::Delete) {
             tx.commit()?;
             return Ok(());
         }
@@ -261,6 +281,34 @@ impl Store {
         let mut stmt = c.prepare(&format!("{JOB_SELECT} WHERE (?1 IS NULL OR plan = ?1) ORDER BY id DESC LIMIT ?2"))?;
         let rows = stmt.query_map(params![plan, limit as i64], job_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_deletion(&self, d: &Deletion) -> Result<i64> {
+        let c = self.conn();
+        c.execute("INSERT INTO deletions(body) VALUES (?1)", [serde_json::to_string(d)?])?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn update_deletion(&self, id: i64, d: &Deletion) -> Result<()> {
+        self.conn().execute("UPDATE deletions SET body = ?2 WHERE id = ?1", params![id, serde_json::to_string(d)?])?;
+        Ok(())
+    }
+
+    pub fn remove_deletion(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM deletions WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Deletions that aren't done yet, oldest first.
+    pub fn deletions(&self) -> Result<Vec<(i64, Deletion)>> {
+        let c = self.conn();
+        let mut stmt = c.prepare("SELECT id, body FROM deletions ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (id, body) = row?;
+            Ok((id, serde_json::from_str(&body).with_context(|| format!("deletion {id} is corrupt"))?))
+        })
+        .collect()
     }
 
     pub fn push_event(&self, kind: EventKind) -> Result<Event> {
@@ -397,5 +445,27 @@ mod tests {
         assert_eq!(tail.len(), 2);
         assert_eq!(s.prune_events(30, 2).unwrap(), 3);
         assert_eq!(s.events_since(0, 100).unwrap().len(), 2);
+    }
+    #[test]
+    fn deletions_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("agent.db");
+        let s = Store::open(&db).unwrap();
+        let now = Utc::now();
+        let mut del = Deletion {
+            plan: "home".into(),
+            target: toml::from_str("name = \"t\"\nremote = \"r\"").unwrap(),
+            requested_at: now,
+            not_before: now,
+            failures: 0,
+        };
+        let id = s.add_deletion(&del).unwrap();
+        del.failures = 1;
+        s.update_deletion(id, &del).unwrap();
+        drop(s);
+        let s = Store::open(&db).unwrap();
+        assert_eq!(s.deletions().unwrap(), [(id, del)]);
+        s.remove_deletion(id).unwrap();
+        assert!(s.deletions().unwrap().is_empty());
     }
 }

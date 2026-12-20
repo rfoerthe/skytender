@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Local, Utc};
-use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest};
+use skytender_proto::api::{OVERWRITE_MODES, RestoreRequest, SnapshotInfo};
 use skytender_proto::config::{Plan, Retention, Source, Target};
 use skytender_proto::event::EventKind;
 use skytender_proto::status::{JobKind, JobRecord, JobStatus, Progress, Trigger};
@@ -22,7 +22,7 @@ use crate::store::Store;
 pub struct JobSpec {
     pub job_id: i64,
     pub kind: JobKind,
-    /// Plan name or task key (`prune:<target>`, `restore`).
+    /// Plan name or task key (`prune:<target>`, `restore:<n>`, `delete:<plan>`).
     pub key: String,
     /// Backup only.
     pub plan: Option<Plan>,
@@ -33,6 +33,8 @@ pub struct JobSpec {
     /// Restore only.
     pub restore: Option<RestoreRequest>,
     pub restore_dir: PathBuf,
+    /// Delete only: whose snapshots, and up to when.
+    pub delete: Option<(String, DateTime<Utc>)>,
     pub target: Target,
     pub trigger: Trigger,
     pub initial: bool,
@@ -136,6 +138,7 @@ pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress,
         JobKind::Prune => run_prune(&spec, stop.cancel.clone()).await,
         JobKind::Check | JobKind::Verify => run_check(&spec, stop.cancel.clone()).await,
         JobKind::Restore => run_restore(&spec, progress, stop.cancel.clone()).await,
+        JobKind::Delete => run_delete(&spec, stop.cancel.clone()).await,
     };
     let mut rec = match r {
         Ok(rec) => rec,
@@ -374,6 +377,32 @@ async fn wait_or_cancel(d: std::time::Duration, cancel: &mut watch::Receiver<boo
     }
 }
 
+/// `prune` after a `forget`, repeated while the backend still lists deleted snapshots.
+/// `None`: stopped while waiting to repeat it.
+async fn prune_settled(
+    spec: &JobSpec,
+    repo: &Repo,
+    mut cancel: watch::Receiver<bool>,
+) -> anyhow::Result<Option<restic::JsonRun>> {
+    let mut attempt = 0;
+    loop {
+        let run = run_unlocking(spec, repo, &["prune".to_string()], false, |_| {}, cancel.clone()).await?;
+        if attempt == STALE_LISTING_RETRIES || run.cancelled || !stale_snapshot_listing(&run) {
+            return Ok(Some(run));
+        }
+        attempt += 1;
+        tracing::warn!(
+            repo = %repo.repository,
+            attempt,
+            "prune saw a snapshot that no longer exists (backend listing lags behind forget) – retrying in {} s",
+            STALE_LISTING_DELAY.as_secs()
+        );
+        if wait_or_cancel(STALE_LISTING_DELAY, &mut cancel).await {
+            return Ok(None);
+        }
+    }
+}
+
 /// `forget` for each plan with its retention, then a single `prune`.
 async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
     let repo = spec.prune_repo();
@@ -432,25 +461,10 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
         }
         removed += n;
     }
-    let mut cancel = cancel;
-    let mut attempt = 0;
-    let run = loop {
-        let run = run_unlocking(spec, &repo, &["prune".to_string()], false, |_| {}, cancel.clone()).await?;
-        if attempt == STALE_LISTING_RETRIES || run.cancelled || !stale_snapshot_listing(&run) {
-            break run;
-        }
-        attempt += 1;
-        tracing::warn!(
-            repo = %repo.repository,
-            attempt,
-            "prune saw a snapshot that no longer exists (backend listing lags behind forget) – retrying in {} s",
-            STALE_LISTING_DELAY.as_secs()
-        );
-        if wait_or_cancel(STALE_LISTING_DELAY, &mut cancel).await {
-            let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
-            rec.detail = Some(format!("{removed} snapshot(s) removed, prune interrupted"));
-            return Ok(rec);
-        }
+    let Some(run) = prune_settled(spec, &repo, cancel).await? else {
+        let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
+        rec.detail = Some(format!("{removed} snapshot(s) removed, prune interrupted"));
+        return Ok(rec);
     };
     let (status, err) = outcome(&run);
     let mut rec = spec.record(status, err.map(|e| format!("prune: {e}")));
@@ -461,6 +475,73 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
         detail.push_str(&format!(" (no retention rule: {})", kept_all.join(", ")));
     }
     rec.detail = Some(detail);
+    rec.bytes_processed = Some(freed);
+    Ok(rec)
+}
+
+/// Snapshot IDs per `forget` call (they go on the command line).
+const FORGET_CHUNK: usize = 200;
+
+/// Deletes all backups of one plan: `forget` for exactly its snapshots, then `prune`. The
+/// repo itself stays, also when it's empty afterwards; snapshots of other plans are kept.
+/// Running it again after a failure picks up where it stopped.
+async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+    let (plan, until) = spec.delete.as_ref().context("deletion without a plan")?;
+    if !spec.password_file.exists() {
+        bail!("the password file {} is missing", spec.password_file.display());
+    }
+    let repo = spec.prune_repo();
+    let failed = |run: &restic::JsonRun, what: &str, removed: usize| {
+        let (status, err) = outcome(run);
+        let mut rec = spec.record(status, err.map(|e| format!("{what}: {e}")));
+        rec.exit_code = run.exit_code;
+        if removed > 0 {
+            rec.detail = Some(format!("{removed} snapshot(s) removed, their data not yet"));
+        }
+        rec
+    };
+
+    let mut listed: anyhow::Result<Vec<SnapshotInfo>> = Ok(vec![]);
+    let args: Vec<String> = ["--no-lock", "snapshots"].iter().map(|s| s.to_string()).collect();
+    let on_list = |v: &serde_json::Value| {
+        if v.is_array() {
+            listed = serde_json::from_value(v.clone()).context("restic snapshots: unreadable output");
+        }
+    };
+    let run = run_unlocking(spec, &repo, &args, false, on_list, cancel.clone()).await?;
+    if run.exit_code == Some(exit::REPO_MISSING) {
+        let mut rec = spec.record(JobStatus::Success, None);
+        rec.detail = Some("nothing to delete – the repo does not exist".into());
+        return Ok(rec);
+    }
+    if outcome(&run).0 != JobStatus::Success {
+        return Ok(failed(&run, "snapshots", 0));
+    }
+    let ids = restic::plan_snapshots(&listed?, plan, *until);
+    tracing::info!(%plan, repo = %repo.repository, snapshots = ids.len(), "Deleting all backups of the plan");
+
+    let mut removed = 0;
+    for chunk in ids.chunks(FORGET_CHUNK) {
+        let mut args = vec!["forget".to_string()];
+        args.extend_from_slice(chunk);
+        let run = run_unlocking(spec, &repo, &args, false, |_| {}, cancel.clone()).await?;
+        if outcome(&run).0 != JobStatus::Success {
+            return Ok(failed(&run, "forget", removed));
+        }
+        removed += chunk.len();
+    }
+    let Some(run) = prune_settled(spec, &repo, cancel).await? else {
+        let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
+        rec.detail = Some(format!("{removed} snapshot(s) removed, their data not yet"));
+        return Ok(rec);
+    };
+    if outcome(&run).0 != JobStatus::Success {
+        return Ok(failed(&run, "prune", removed));
+    }
+    let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
+    let mut rec = spec.record(JobStatus::Success, None);
+    rec.exit_code = run.exit_code;
+    rec.detail = Some(format!("{plan}: {removed} snapshot(s) removed, {} freed", crate::fmt_bytes(freed)));
     rec.bytes_processed = Some(freed);
     Ok(rec)
 }
@@ -720,6 +801,7 @@ paths = ["/x"]"#,
             retention: vec![],
             restore: None,
             restore_dir: "/tmp".into(),
+            delete: None,
             target: toml::from_str(
                 r#"name = "t"
 remote = "r""#,
@@ -875,6 +957,109 @@ remote = "r""#,
                 p => p.metadata().map_or(0, |m| m.len()),
             })
             .sum()
+    }
+
+    /// End to end with real restic and rclone (`:local` backend); skipped if they are missing.
+    /// Two plans share a repo: only the snapshots and data of the deleted one go, and neither
+    /// does a snapshot taken after the request.
+    #[tokio::test]
+    async fn delete_removes_only_the_plans_backups() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("skipped: restic and rclone needed on PATH");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let mut s = spec(false);
+        s.target = toml::from_str(&format!(
+            "name = \"t\"\nremote = \":local\"\nconnections = 1\nbase_path = \"{}\"",
+            d.path().join("repo").display()
+        ))
+        .unwrap();
+        s.tools = Tools {
+            restic,
+            rclone,
+            rclone_config: None,
+            cache_dir: d.path().join("cache"),
+            rclone_transport: Default::default(),
+            socket_dir: Some(d.path().join("s")),
+        };
+        s.password_file = d.path().join("pw");
+        s.state_dir = d.path().join("state");
+        s.secrets_dir = d.path().join("secrets");
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let go = |s: JobSpec| {
+            let store = store.clone();
+            async move {
+                let ((_c, cancel), (_s, shutdown)) = (watch::channel(false), watch::channel(false));
+                run_job(s, store, Default::default(), Stop { cancel, shutdown }).await
+            }
+        };
+        // "keep" backs up one file, "gone" that file (shared data) and a big one of its own.
+        let noise = |seed: u64, len: usize| -> Vec<u8> {
+            let mut x = seed;
+            let mut next = || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            };
+            (0..len).map(|_| next()).collect()
+        };
+        let (shared, own) = (d.path().join("shared"), d.path().join("own"));
+        std::fs::write(&shared, noise(1, 1 << 20)).unwrap();
+        std::fs::write(&own, noise(2, 3 << 20)).unwrap();
+        let backup = |plan: &str, paths: &[&PathBuf]| {
+            let mut b = s.clone();
+            b.plan.as_mut().unwrap().name = plan.into();
+            b.source.as_mut().unwrap().paths = paths.iter().map(|p| p.display().to_string()).collect();
+            b
+        };
+        for (plan, paths) in [("keep", vec![&shared]), ("gone", vec![&shared, &own]), ("gone", vec![&shared, &own])] {
+            let rec = go(backup(plan, &paths)).await;
+            assert_eq!(rec.status, JobStatus::Success, "{rec:?}");
+        }
+        let requested = Utc::now();
+        let repo = s.prune_repo();
+        let plans = || async {
+            let mut v: Vec<String> =
+                s.tools.snapshots(&repo).await.unwrap().iter().map(|x| x.plan().unwrap().to_string()).collect();
+            v.sort();
+            v
+        };
+
+        let r = s.tools.reclaimable(&repo, "gone").await.unwrap();
+        assert_eq!(r.snapshots, 2);
+        let (freed, left) = (r.freed.unwrap(), r.remaining.unwrap());
+        assert!((3 << 20..4 << 20).contains(&freed), "only the data of its own: {freed}");
+        assert!((1 << 20..2 << 20).contains(&left), "{left}");
+        assert_eq!(s.tools.reclaimable(&repo, "nobody").await.unwrap(), Default::default());
+        assert_eq!(plans().await, ["gone", "gone", "keep"], "a dry run changes nothing");
+
+        // A new plan of the same name, made after the request, keeps its backup.
+        let rec = go(backup("gone", &[&shared])).await;
+        assert_eq!(rec.status, JobStatus::Success, "{rec:?}");
+        let mut del = s.clone();
+        (del.kind, del.key, del.delete) = (JobKind::Delete, "delete:gone".into(), Some(("gone".into(), requested)));
+        let rec = go(del.clone()).await;
+        assert_eq!(rec.status, JobStatus::Success, "{rec:?}");
+        assert!(rec.detail.as_deref().unwrap().contains("2 snapshot(s) removed"), "{rec:?}");
+        assert!(rec.bytes_processed.unwrap() >= 3 << 20, "{rec:?}");
+        assert_eq!(plans().await, ["gone", "keep"]);
+
+        // Again (as after an interruption): nothing left to do, no error.
+        let rec = go(del.clone()).await;
+        assert_eq!(rec.status, JobStatus::Success, "{rec:?}");
+        assert!(rec.detail.as_deref().unwrap().contains("0 snapshot(s) removed"), "{rec:?}");
+
+        // The last plan: the repo is empty afterwards but stays usable.
+        del.delete = Some(("gone".into(), Utc::now()));
+        assert_eq!(go(del.clone()).await.status, JobStatus::Success);
+        del.delete = Some(("keep".into(), Utc::now()));
+        let r = s.tools.reclaimable(&repo, "keep").await.unwrap();
+        assert_eq!(r.remaining, Some(0));
+        assert_eq!(go(del).await.status, JobStatus::Success);
+        assert!(plans().await.is_empty());
+        assert_eq!(go(backup("keep", &[&shared])).await.status, JobStatus::Success);
     }
 
     /// End to end with real restic and rclone (`:local` backend); skipped if they are missing.

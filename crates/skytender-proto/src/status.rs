@@ -73,6 +73,8 @@ pub enum JobKind {
     /// `check --read-data-subset` (data sample).
     Verify,
     Restore,
+    /// Removes all backups of one plan: `forget` its snapshots, then `prune`.
+    Delete,
 }
 
 impl JobKind {
@@ -83,6 +85,7 @@ impl JobKind {
             JobKind::Check => "check",
             JobKind::Verify => "verify",
             JobKind::Restore => "restore",
+            JobKind::Delete => "delete",
         }
     }
     pub fn label(self) -> &'static str {
@@ -92,6 +95,7 @@ impl JobKind {
             JobKind::Check => "Check",
             JobKind::Verify => "Data check",
             JobKind::Restore => "Restore",
+            JobKind::Delete => "Delete backups",
         }
     }
     pub fn is_maintenance(self) -> bool {
@@ -118,6 +122,7 @@ impl FromStr for JobKind {
             "check" => JobKind::Check,
             "verify" => JobKind::Verify,
             "restore" => JobKind::Restore,
+            "delete" => JobKind::Delete,
             _ => return Err(format!("unknown job kind '{s}'")),
         })
     }
@@ -170,7 +175,7 @@ pub struct JobRecord {
     pub id: i64,
     #[serde(default)]
     pub kind: JobKind,
-    /// Plan name (backup) or task key (`prune:<target>`, `restore`).
+    /// Plan name (backup) or task key (`prune:<target>`, `restore:<n>`, `delete:<plan>`).
     pub plan: String,
     pub target: String,
     pub trigger: Trigger,

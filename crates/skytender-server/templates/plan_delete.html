@@ -1,0 +1,15 @@
+<form method="post" action="/nodes/{{ node_id }}/plans/{{ plan|urlencode_strict }}/delete"
+  hx-post="/nodes/{{ node_id }}/plans/{{ plan|urlencode_strict }}/delete" hx-target="find .del-err" hx-swap="innerHTML" hx-disabled-elt="find button.ok">
+  <h3><svg class="i"><use href="#i-alert"/></svg><span id="plan-delete-title">Delete plan {{ plan }}?</span></h3>
+  <p>The plan stops running on the node. What should happen to its backups on <strong>{{ target }}</strong>?</p>
+  <input type="hidden" name="target" value="{{ target }}">
+  <label class="opt"><input type="radio" name="backups" value="keep" checked>
+    <span><strong>Keep the backups</strong><span class="sub">They stay in the repository and can still be restored.</span></span></label>
+  <div hx-get="/p/nodes/{{ node_id }}/plans/{{ plan|urlencode_strict }}/delete/backups" hx-trigger="load" hx-target="this" hx-swap="outerHTML">
+    <label class="opt off"><input type="radio" disabled>
+      <span><strong>Delete the backups too</strong><span class="sub"><span class="spinner" aria-hidden="true"></span> Reading the backups on {{ target }}…</span></span></label>
+  </div>
+  <div class="del-err" role="alert"></div>
+  <div class="row"><button type="button" class="secondary" data-dialog-close>Cancel</button>
+    <button class="ok danger solid"><span class="keep">Delete plan</span><span class="del">Delete plan and backups</span></button></div>
+</form>

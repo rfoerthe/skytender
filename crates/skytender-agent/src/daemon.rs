@@ -21,7 +21,7 @@ use crate::identity::Identity;
 use crate::job::{self, JobSpec, SharedProgress};
 use crate::restic;
 use crate::schedule::{Decision, blocked_by};
-use crate::store::Store;
+use crate::store::{Deletion, Store};
 use crate::{fmt_bytes, platform};
 
 const TICK: Duration = Duration::from_secs(15);
@@ -30,6 +30,11 @@ const WAKE_THRESHOLD_SECS: i64 = 60;
 const POWER_CACHE: Duration = Duration::from_secs(60);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(45);
 const REMOTES_CACHE: Duration = Duration::from_secs(300);
+
+/// Job key of the deletion of a plan's backups (plan names can't contain ':').
+fn delete_key(plan: &str) -> String {
+    format!("delete:{plan}")
+}
 
 struct Running {
     job_id: i64,
@@ -52,6 +57,8 @@ struct Daemon {
     queue: Vec<String>,
     restores: Vec<RestoreRequest>,
     restore_seq: u64,
+    /// Plans whose backups are to be deleted (row ID in the store); kept until done.
+    deletions: Vec<(i64, Deletion)>,
     blocked: HashMap<String, String>,
     started_at: DateTime<Utc>,
     awake_since: DateTime<Utc>,
@@ -175,6 +182,10 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
             }
         }
     }
+    let deletions = store.deletions()?;
+    if !deletions.is_empty() {
+        tracing::info!(count = deletions.len(), "Unfinished backup deletions – resuming");
+    }
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
     let (shutdown_tx, _) = watch::channel(false);
 
@@ -185,6 +196,7 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
         queue: Vec::new(),
         restores: Vec::new(),
         restore_seq: 0,
+        deletions,
         blocked: HashMap::new(),
         started_at: now,
         awake_since: now,
@@ -268,7 +280,16 @@ impl Daemon {
             self.start_restore(req, now);
         }
 
-        // 2. Manually requested tasks (ignore conditions).
+        // 2. Deleting backups: needs the repo to itself, restores included.
+        for d in self.deletions.clone().into_iter().map(|(_, d)| d) {
+            let busy = self.running.values().any(|r| r.target == d.target.name)
+                || self.running.contains_key(&delete_key(&d.plan));
+            if d.not_before <= now && !busy && self.has_capacity() {
+                self.start_deletion(&d, now);
+            }
+        }
+
+        // 3. Manually requested tasks (ignore conditions).
         let mut i = 0;
         while i < self.queue.len() && self.has_capacity() {
             let Some(task) = cfg.task(&self.queue[i]).cloned() else {
@@ -283,10 +304,15 @@ impl Daemon {
             self.start(&task, Trigger::Manual, None, now);
         }
 
-        // 3. Schedules (backups and maintenance).
+        // 4. Schedules (backups and maintenance).
         let mut power_fresh = false;
         for task in cfg.tasks.iter().filter(|t| t.enabled) {
             if self.running.contains_key(&task.key) || self.queue.contains(&task.key) {
+                continue;
+            }
+            if task.kind == JobKind::Backup && self.deletion(&task.key, &task.target).is_some() {
+                // The plan is on its way out: a backup now would only be left behind.
+                self.blocked.insert(task.key.clone(), "waiting for its old backups to be deleted".into());
                 continue;
             }
             let st = match self.store.plan_state(&task.key) {
@@ -348,9 +374,10 @@ impl Daemon {
     /// Maintenance needs exclusive access (prune); restores wait for it. So does a cancelled
     /// backup, which prunes the data it uploaded.
     fn maintenance_busy(&self, target: &str) -> bool {
-        self.running
-            .values()
-            .any(|r| r.target == target && (r.kind.is_maintenance() || (r.kind == JobKind::Backup && r.cancelling)))
+        self.running.values().any(|r| {
+            r.target == target
+                && (r.kind.is_maintenance() || r.kind == JobKind::Delete || (r.kind == JobKind::Backup && r.cancelling))
+        })
     }
 
     /// Has this target had a successful backup run yet?
@@ -382,6 +409,7 @@ impl Daemon {
             retention: vec![],
             restore: None,
             restore_dir: cfg.restore_dir.clone(),
+            delete: None,
             target: target.clone(),
             trigger,
             initial,
@@ -423,7 +451,7 @@ impl Daemon {
                     .map(|p| (p.name.clone(), p.retention.clone()))
                     .collect();
             }
-            JobKind::Check | JobKind::Verify | JobKind::Restore => {}
+            JobKind::Check | JobKind::Verify | JobKind::Restore | JobKind::Delete => {}
         }
         self.launch(spec, slot);
     }
@@ -436,6 +464,78 @@ impl Daemon {
         let mut spec = self.base_spec(JobKind::Restore, &key, target, Trigger::Manual, false, now);
         spec.restore = Some(req);
         self.launch(spec, None);
+    }
+
+    fn deletion(&self, plan: &str, target: &str) -> Option<usize> {
+        self.deletions.iter().position(|(_, d)| d.plan == plan && d.target.name == target)
+    }
+
+    /// Accepts the deletion of all backups of a plan. A running or queued backup of the plan
+    /// is stopped: the job would otherwise have to wait for it just to delete its snapshot.
+    fn delete_backups(&mut self, plan: String, target: &str) -> Response {
+        let Some(t) = self.cfg.cfg.target(target).cloned() else {
+            return Response::err(format!("unknown target '{target}'"));
+        };
+        if self.deletion(&plan, target).is_some() {
+            return Response::ok(format!("the backups of {plan} on {target} are already being deleted"));
+        }
+        if self.running.get(&plan).is_some_and(|r| r.kind == JobKind::Backup && r.target == target)
+            || self.queue.contains(&plan)
+        {
+            self.cancel(None, Some(plan.clone()));
+        }
+        let now = Utc::now();
+        let d = Deletion { plan: plan.clone(), target: t, requested_at: now, not_before: now, failures: 0 };
+        match self.store.add_deletion(&d) {
+            Ok(id) => self.deletions.push((id, d)),
+            Err(e) => return Response::err(format!("saving the request: {e:#}")),
+        }
+        Response::ok(format!("the backups of {plan} on {target} are being deleted"))
+    }
+
+    fn start_deletion(&mut self, d: &Deletion, now: DateTime<Utc>) {
+        let mut spec = self.base_spec(JobKind::Delete, &delete_key(&d.plan), &d.target, Trigger::Manual, false, now);
+        spec.delete = Some((d.plan.clone(), d.requested_at));
+        self.launch(spec, None);
+    }
+
+    /// Keeps or drops the request after its job: a failure is retried like a backup, an agent
+    /// shutdown resumes on the next start, anything else is done.
+    fn deletion_finished(&mut self, rec: &mut JobRecord) {
+        let Some(i) =
+            self.deletions.iter().position(|(_, d)| delete_key(&d.plan) == rec.plan && d.target.name == rec.target)
+        else {
+            return;
+        };
+        let agent = &self.cfg.cfg.agent;
+        let (id, d) = &mut self.deletions[i];
+        let saved = match rec.status {
+            JobStatus::Interrupted => return,
+            JobStatus::Failed if d.failures < agent.max_retries => {
+                d.failures += 1;
+                d.not_before = Utc::now()
+                    + chrono::TimeDelta::from_std(agent.retry_delay).unwrap_or(chrono::TimeDelta::minutes(30));
+                let wait = humantime::format_duration(agent.retry_delay);
+                rec.error = Some(format!("{} – next attempt in {wait}", rec.error.as_deref().unwrap_or("failed")));
+                self.store.update_deletion(*id, d)
+            }
+            _ => {
+                if rec.status == JobStatus::Failed {
+                    rec.error = Some(format!(
+                        "{} – giving up. To try again, create the plan {} on {} again and delete it with its backups",
+                        rec.error.as_deref().unwrap_or("failed"),
+                        d.plan,
+                        d.target.name
+                    ));
+                }
+                let r = self.store.remove_deletion(*id);
+                self.deletions.remove(i);
+                r
+            }
+        };
+        if let Err(e) = saved {
+            tracing::error!(task = %rec.plan, "saving the deletion: {e:#}");
+        }
     }
 
     /// Create the job, write the event, start the task.
@@ -487,8 +587,11 @@ impl Daemon {
         );
     }
 
-    fn finished(&mut self, rec: JobRecord) {
+    fn finished(&mut self, mut rec: JobRecord) {
         self.running.remove(&rec.plan);
+        if rec.kind == JobKind::Delete {
+            self.deletion_finished(&mut rec);
+        }
         if let Err(e) = self.store.job_finished(&rec) {
             tracing::error!(job = rec.id, "saving job result: {e:#}");
         }
@@ -595,7 +698,10 @@ impl Daemon {
             self.mailed.remove(&rec.plan);
             return;
         }
-        if rec.status != JobStatus::Failed || rec.kind == JobKind::Restore || self.mailed.contains(&rec.plan) {
+        if rec.status != JobStatus::Failed
+            || matches!(rec.kind, JobKind::Restore | JobKind::Delete)
+            || self.mailed.contains(&rec.plan)
+        {
             return;
         }
         let Some(smtp) = self.cfg.smtp.clone().filter(|s| s.configured()) else { return };
@@ -758,6 +864,11 @@ impl Daemon {
                 self.tick().await;
                 Response::ok(format!("Restore to {dest} started"))
             }
+            Request::DeleteBackups { plan, target } => {
+                let r = self.delete_backups(plan, &target);
+                self.tick().await;
+                r
+            }
             Request::RcloneTokens { tokens } => {
                 let n = tokens.len();
                 match config::store_rclone_tokens(&self.cfg.state_dir, self.cfg.managed_rclone.as_deref(), &tokens) {
@@ -862,6 +973,7 @@ impl Daemon {
             seen_epoch: config::read_seen_epoch(&self.cfg.state_dir),
             secrets_fingerprint: self.secrets_fp.clone(),
             cert_not_after: self.identity.lock().unwrap_or_else(|e| e.into_inner()).cert_not_after(),
+            deletes_backups: true,
         }
     }
 

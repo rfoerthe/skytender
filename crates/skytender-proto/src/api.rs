@@ -11,6 +11,8 @@
 //! | POST | `/v1/maintenance/{target}/{kind}/run` | role server |
 //! | GET  | `/v1/targets/{target}/snapshots` | role server/standby |
 //! | GET  | `/v1/targets/{target}/snapshots/{id}/ls?path=` | role server/standby |
+//! | GET  | `/v1/targets/{target}/plans/{plan}/reclaimable` | role server/standby |
+//! | POST | `/v1/targets/{target}/plans/{plan}/delete-backups` | role server |
 //! | POST | `/v1/restore` | role server |
 //! | GET  | `/v1/secrets` | role server (repo passwords, rclone.conf for the emergency kit) |
 //! | PUT  | `/v1/rclone/tokens` | role server (centrally refreshed OAuth access tokens) |
@@ -185,6 +187,9 @@ pub struct NodeStatus {
     /// Expiry of the agent certificate (Unix seconds); the server renews it in time.
     #[serde(default)]
     pub cert_not_after: Option<i64>,
+    /// The agent can delete all backups of a plan (`delete-backups`, `reclaimable`).
+    #[serde(default)]
+    pub deletes_backups: bool,
 }
 
 /// `PUT /v1/rclone/tokens`: OAuth tokens the server refreshes centrally.
@@ -253,6 +258,18 @@ impl SnapshotInfo {
     pub fn plan(&self) -> Option<&str> {
         self.tags.iter().find_map(|t| t.strip_prefix("plan:"))
     }
+}
+
+/// What deleting all backups of a plan would free (`restic forget --prune --dry-run`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Reclaimable {
+    /// Snapshots of the plan.
+    pub snapshots: usize,
+    /// Bytes the repo shrinks by. Data that other plans' snapshots also use doesn't count.
+    /// `None`: this restic doesn't report it.
+    pub freed: Option<u64>,
+    /// Size of the repo afterwards.
+    pub remaining: Option<u64>,
 }
 
 /// Entry from `restic ls --json` (one level).

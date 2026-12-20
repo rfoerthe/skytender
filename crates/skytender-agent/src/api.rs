@@ -4,7 +4,7 @@
 //! * `/v1/info` – anyone (no client certificate)
 //! * `/v1/pair/*` – only while unpaired; client certificate required (it goes into the confirmation)
 //! * Read (`status`, `events`) – role `server` or `standby`
-//! * Write (`config`, `run`, `cancel`) – role `server` only
+//! * Write (`config`, `run`, `cancel`, `restore`, `delete-backups`) – role `server` only
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use skytender_pki::net::{Peer, TlsMode};
 use skytender_pki::pairing::{self, LABEL_AGENT, LABEL_SERVER, SessionKey};
 use skytender_proto::api::{
     AgentInfo, LsEntry, ManagedConfig, Message, NodeStatus, PairFinishRequest, PairStartRequest, PairStartResponse,
-    RestoreRequest, SnapshotInfo,
+    Reclaimable, RestoreRequest, SnapshotInfo,
 };
 use skytender_proto::event::Event;
 use skytender_proto::status::JobKind;
@@ -109,6 +109,8 @@ pub fn router(state: Arc<ApiState>) -> Router {
         .route("/v1/jobs/{id}/cancel", post(cancel_job))
         .route("/v1/targets/{target}/snapshots", get(snapshots))
         .route("/v1/targets/{target}/snapshots/{id}/ls", get(ls))
+        .route("/v1/targets/{target}/plans/{plan}/reclaimable", get(reclaimable))
+        .route("/v1/targets/{target}/plans/{plan}/delete-backups", post(delete_backups))
         .route("/v1/restore", post(restore))
         .route("/v1/secrets", get(secrets))
         .route("/v1/rclone/tokens", put(rclone_tokens))
@@ -376,6 +378,39 @@ async fn snapshots(
         return Ok(Json(vec![])); // repo never created
     }
     Ok(Json(a.tools.snapshots(&a.repo).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?))
+}
+
+/// What deleting all backups of a plan would free (dry run).
+async fn reclaimable(
+    State(st): State<Arc<ApiState>>,
+    Extension(peer): Extension<Peer>,
+    Path((target, plan)): Path<(String, String)>,
+) -> ApiResult<Json<Reclaimable>> {
+    require(&st, &peer, false)?;
+    let mut a = repo_access(&st, &target).await?;
+    if !a.repo.password_file.exists() {
+        return Ok(Json(Reclaimable::default())); // repo never created
+    }
+    a.repo.connections = a.repo.connections.max(2); // restic refuses prune with fewer
+    Ok(Json(
+        a.tools
+            .reclaimable(&a.repo, &plan)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e:#}")))?,
+    ))
+}
+
+/// Deletes all backups of a plan. The server has checked the admin password.
+async fn delete_backups(
+    State(st): State<Arc<ApiState>>,
+    Extension(peer): Extension<Peer>,
+    Path((target, plan)): Path<(String, String)>,
+) -> ApiResult<Json<Message>> {
+    require(&st, &peer, true)?;
+    tracing::warn!(peer = %peer.addr, %target, %plan, "Deletion of all backups of a plan requested by the server");
+    let r = send(&st, Request::DeleteBackups { plan, target }).await?;
+    let msg = r.message.unwrap_or_default();
+    if r.ok { Ok(Json(Message { message: msg })) } else { Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, msg)) }
 }
 
 #[derive(Deserialize)]
