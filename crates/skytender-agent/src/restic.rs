@@ -1725,11 +1725,14 @@ mod tests {
         getrandom::fill(&mut noise).unwrap();
         std::fs::write(d.path().join("data"), noise).unwrap();
         generate_password_file(&d.path().join("pw")).unwrap();
+        // without a config file rclone prints a notice, which would count as a message
+        let conf = d.path().join("rclone.conf");
+        std::fs::write(&conf, "").unwrap();
         let run = |transport: RcloneTransport| {
             let tools = Tools {
                 restic: restic.clone(),
                 rclone: rclone.clone(),
-                rclone_config: None,
+                rclone_config: Some(conf.clone()),
                 cache_dir: d.path().join(format!("cache-{transport:?}")),
                 rclone_transport: transport,
                 socket_dir: Some(d.path().join("s")),
