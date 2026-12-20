@@ -720,7 +720,7 @@ pub fn prune_step(line: &str) -> Option<&'static str> {
         Some((_, _, what)) => what,
         None => line.trim(),
     };
-    const STEPS: [(&str, &str); 12] = [
+    const STEPS: [(&str, &str); 13] = [
         ("loading", "loading the index"),
         ("finding data", "finding data still in use"),
         ("snapshots", "finding data still in use"),
@@ -731,6 +731,8 @@ pub fn prune_step(line: &str) -> Option<&'static str> {
         ("rebuilding index", "updating the index"),
         ("indexes processed", "updating the index"),
         ("old indexes deleted", "updating the index"),
+        // packs no index knows, e.g. from a cancelled backup
+        ("deleting unreferenced packs", "deleting data files"),
         ("removing", "deleting data files"),
         ("files deleted", "deleting data files"),
     ];
@@ -1457,6 +1459,7 @@ mod tests {
             ("[0:00] 100.00%  26 / 26 packs processed", "sorting out data files"),
             ("[0:07] 20.00%  2 / 10 packs repacked", "repacking data files"),
             ("[0:00] 100.00%  4 / 4 old indexes deleted", "updating the index"),
+            ("deleting unreferenced packs", "deleting data files"),
             ("removing 16 old packs", "deleting data files"),
             ("[0:00] 100.00%  16 / 16 files deleted", "deleting data files"),
         ] {
