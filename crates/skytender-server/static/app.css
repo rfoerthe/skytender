@@ -439,6 +439,7 @@ dialog.plan-delete dl.del-info { display: grid; grid-template-columns: max-conte
 dialog.plan-delete dl.del-info dt { color: var(--muted); }
 dialog.plan-delete dl.del-info dd { margin: 0; overflow-wrap: anywhere; }
 dialog.plan-delete .del-confirm { margin: var(--s3) 0 0 24px; display: flex; flex-direction: column; gap: var(--s3); }
+dialog.plan-delete .del-confirm label.opt { margin-top: 0; }
 dialog.plan-delete p.note { display: flex; align-items: flex-start; gap: var(--s2); font-size: var(--fs-sm); }
 dialog.plan-delete p.note svg.i { flex: none; margin-top: 2px; }
 dialog.plan-delete p.note.warn { color: var(--warn-ink); }

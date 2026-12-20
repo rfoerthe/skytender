@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Snapshots left over from plans that no longer exist:** when deleting a plan with its backups,
+  the dialog now finds snapshots in the repository whose plan was deleted or renamed earlier, and
+  offers to delete them too (not preselected). Until now they stayed forever: no retention rule
+  covers them, and data they share with the deleted backups wasn't freed. Only the server needs
+  the update.
 - **Transfer speed while a backup runs:** the node page, the overview and `skytender agent
   status` show the current speed (last 10 seconds) and the average of the run in Mbit/s. It is
   measured by rclone, so it counts what actually goes to the target, not how fast files are read.
