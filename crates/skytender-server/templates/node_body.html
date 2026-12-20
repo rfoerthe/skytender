@@ -130,7 +130,7 @@
         <td>{{ j.trigger }}</td><td>{{ j.start }}</td><td>{{ j.duration }}</td>
         <td><span class="dot {{ j.status_class }}">{{ j.status }}</span>{% if !j.error.is_empty() %}<button type="button" class="link toggle" data-toggle="run-{{ j.id }}" aria-expanded="false" title="Show/hide error details"><svg class="i"><use href="#i-chevron"/></svg></button>{% endif %}</td>
         <td class="right">{{ j.new_files }}</td><td class="right">{{ j.uploaded }}</td><td class="right">{{ j.mbit }}</td><td class="right">{{ j.retries }}</td>
-        <td>{% if j.snapshot_href.is_empty() %}<code>{{ j.snapshot }}</code>{% else %}<a href="{{ j.snapshot_href }}" title="Browse this snapshot" data-loading="Opening snapshot {{ j.snapshot }}…"><code>{{ j.snapshot }}</code></a>{% endif %}</td>
+        <td>{% if j.snapshot_deleted %}<span class="muted" title="Deleted together with the backups of this plan"><code>{{ j.snapshot }}</code> deleted</span>{% else if j.snapshot_href.is_empty() %}<code>{{ j.snapshot }}</code>{% else %}<a href="{{ j.snapshot_href }}" title="Browse this snapshot" data-loading="Opening snapshot {{ j.snapshot }}…"><code>{{ j.snapshot }}</code></a>{% endif %}</td>
       </tr>
       {% if !j.error.is_empty() %}<tr class="error-row" data-toggled="run-{{ j.id }}" hidden><td></td><td colspan="10">{{ j.error }}</td></tr>
       {% else if !j.detail.is_empty() %}<tr class="detail-row"><td></td><td colspan="10">{{ j.detail }}</td></tr>{% endif %}

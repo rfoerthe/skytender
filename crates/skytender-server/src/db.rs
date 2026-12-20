@@ -3,6 +3,7 @@
 //! Targets, Sources and Plans are stored as JSON of the proto types, exactly in the
 //! form in which they are sent to the agents.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -16,7 +17,7 @@ use skytender_pki::discovery::{Found, UNPAIRED};
 use skytender_proto::api::NodeStatus;
 use skytender_proto::config::{Plan, Source, Target};
 use skytender_proto::event::{Event, EventKind};
-use skytender_proto::status::JobRecord;
+use skytender_proto::status::{JobRecord, JobStatus};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -689,6 +690,28 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Up to when the backups of a plan on a target have been deleted: (plan, target) → start of
+    /// the job that deleted them. After failed attempts the first one counts: backups that a
+    /// new plan of the same name made between the attempts are kept.
+    pub fn deleted_backups(&self, node: &str) -> Result<HashMap<(String, String), DateTime<Utc>>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT body FROM jobs WHERE node_id = ?1 AND json_extract(body, '$.kind') = 'delete' ORDER BY started_at, id",
+        )?;
+        let rows = st.query_map([node], |r| from_json::<JobRecord>(&r.get::<_, String>(0)?))?;
+        let (mut first, mut done) = (HashMap::new(), HashMap::new());
+        for j in rows {
+            let j = j?;
+            let key = (j.plan.strip_prefix("delete:").unwrap_or(&j.plan).to_string(), j.target.clone());
+            let start = *first.entry(key.clone()).or_insert(j.started_at);
+            if j.status == JobStatus::Success {
+                first.remove(&key);
+                done.insert(key, start);
+            }
+        }
+        Ok(done)
+    }
+
     /// Deletes history older than `before`: all events, and the successful and cancelled runs
     /// except each plan's newest. Runs that failed, warned or were interrupted are kept. Returns the number
     /// of (runs, events) deleted.
@@ -939,6 +962,25 @@ mod tests {
         let hide = RunFilter { hide_unchanged: true, ..RunFilter::default() };
         assert_eq!(ids(&db, &hide), [2], "the scheduled run is hidden, the manual one isn't");
         assert_eq!(db.job_count("n", &hide).unwrap(), 1);
+    }
+
+    #[test]
+    fn deleted_backups_by_plan_and_target() {
+        let db = Db::open_in_memory().unwrap();
+        let del = r#","kind":"delete""#;
+        let evs = [
+            run(1, "delete:home", "success", 9, del),
+            run(2, "delete:home", "failed", 5, del),
+            run(3, "home", "success", 4, ""), // a new plan's backup between the attempts
+            run(4, "delete:home", "success", 3, del),
+            run(5, "delete:docs", "failed", 2, del),
+        ];
+        db.insert_events("n", &evs).unwrap();
+        let got = db.deleted_backups("n").unwrap();
+        let first_attempt = evs[1].ts.timestamp_millis();
+        assert_eq!(got.len(), 1, "a failed deletion doesn't count");
+        assert_eq!(got[&("home".to_string(), "pcloud".to_string())].timestamp_millis(), first_attempt);
+        assert!(db.deleted_backups("other").unwrap().is_empty());
     }
 
     #[test]

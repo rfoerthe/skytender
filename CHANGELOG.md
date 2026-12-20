@@ -14,6 +14,15 @@ All notable changes to this project are documented here. The format is based on
   in the background; the condition “AC power only” avoids that. If `caffeinate` can't be
   started, the agent log now says so.
 
+### Fixed
+- **A plan created again after its backups were deleted starts from scratch:** the agent still
+  remembered the old plan's last success under the same name. The new plan showed it as its
+  own, and an “every …” schedule waited for it to expire before the first backup.
+- **No more links to deleted snapshots:** runs whose snapshot went with the backups of its plan
+  stay in “Recent runs”, but the snapshot is marked “deleted” instead of linking to an error.
+- **A snapshot that no longer exists** (e.g. removed by the retention rules) is now explained
+  when opened, instead of a “502” error after half a minute.
+
 ## [1.2.0] - 2026-12-20
 
 ### Summary

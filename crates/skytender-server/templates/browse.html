@@ -3,8 +3,13 @@
 {% block content %}
 <p class="crumbs"><a href="/">Dashboard</a> › <a href="/nodes/{{ node_id }}">{{ node_name }}</a> ›
   <a href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots" data-loading="Loading the snapshots on {{ target }}…">Snapshots on {{ target }}</a> › <code>{{ snap[..8] }}</code></p>
-<h1>Restore from <code>{{ snap[..8] }}</code></h1>
+<h1>{% if gone %}Snapshot{% else %}Restore from{% endif %} <code>{{ snap[..8] }}</code></h1>
 {% include "flash.html" %}
+{% if gone %}
+<div class="empty"><svg class="i"><use href="#i-archive"/></svg><strong>This snapshot no longer exists on {{ target }}</strong>
+  <p>It was deleted: by the plan's retention rules, or together with all backups of its plan.</p>
+  <a class="button secondary" href="/nodes/{{ node_id }}/targets/{{ target }}/snapshots" data-loading="Loading the snapshots on {{ target }}…">Show the existing snapshots</a></div>
+{% else %}
 {% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
 <p class="path">
 {% for (p, label) in crumbs %}<a href="?path={{ p|urlencode }}" data-loading="Opening {{ p }}…">{{ label }}</a>{% if !loop.last %}{% if !loop.first %}/{% endif %}{% endif %}{% endfor %}
@@ -40,4 +45,5 @@
   <div><button>Restore selected</button></div>
 </fieldset>
 </form>
+{% endif %}
 {% endblock %}

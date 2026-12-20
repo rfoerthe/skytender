@@ -366,6 +366,8 @@ struct JobView {
     snapshot: String,
     /// Browse link for the snapshot; empty if there is none.
     snapshot_href: String,
+    /// The snapshot went when the backups of its plan were deleted.
+    snapshot_deleted: bool,
     /// Plan or task key, for the "show only this plan" filter.
     plan_key: String,
     error: String,
@@ -793,8 +795,12 @@ fn urlenc(s: &str) -> String {
         .collect()
 }
 
-fn job_view(node: &str, j: &JobRecord) -> JobView {
+/// `deleted`: see [`crate::db::Db::deleted_backups`].
+fn job_view(node: &str, j: &JobRecord, deleted: &HashMap<(String, String), DateTime<Utc>>) -> JobView {
     let (status, status_class) = status_label(Some(j.status));
+    let has_snapshot = j.kind == JobKind::Backup && j.snapshot_id.is_some();
+    let snapshot_deleted =
+        has_snapshot && deleted.get(&(j.plan.clone(), j.target.clone())).is_some_and(|until| j.started_at <= *until);
     JobView {
         id: j.id,
         plan: match j.kind {
@@ -813,11 +819,12 @@ fn job_view(node: &str, j: &JobRecord) -> JobView {
         retries: j.retries,
         snapshot: j.snapshot_id.as_deref().map(|s| s[..s.len().min(8)].to_string()).unwrap_or_else(|| "–".into()),
         snapshot_href: match (&j.snapshot_id, j.kind) {
-            (Some(s), JobKind::Backup) if !j.target.is_empty() => {
+            (Some(s), JobKind::Backup) if !j.target.is_empty() && !snapshot_deleted => {
                 format!("/nodes/{node}/targets/{}/snapshots/{}?path=/", urlenc(&j.target), urlenc(s))
             }
             _ => String::new(),
         },
+        snapshot_deleted,
         plan_key: if j.kind == JobKind::Restore { crate::db::restore_filter_key(&j.target) } else { j.plan.clone() },
         error: j.error.clone().unwrap_or_default(),
         detail: j.detail.clone().unwrap_or_default(),
@@ -1364,13 +1371,14 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
     };
     let plans = plan_views(st, n);
     let maint = maint_views(n);
+    let deleted = st.db.deleted_backups(&n.id)?;
     Ok(NodeBody {
         node: node_view(st, n),
         jobs: st
             .db
             .jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?
             .iter()
-            .map(|j| job_view(&n.id, j))
+            .map(|j| job_view(&n.id, j, &deleted))
             .collect(),
         runs_page,
         runs_pages,
@@ -2711,6 +2719,8 @@ struct BrowseTpl {
     crumbs: Vec<(String, String)>,
     entries: Vec<EntryView>,
     err: String,
+    /// The snapshot no longer exists.
+    gone: bool,
     restore_dir: String,
     modes: Vec<(&'static str, &'static str)>,
     flash: Flash,
@@ -2729,6 +2739,12 @@ fn parent_of(path: &str) -> String {
     }
 }
 
+/// Does this error from the agent mean that the snapshot no longer exists? The second text is
+/// what agents up to 1.2.0 report.
+fn snapshot_gone(err: &str) -> bool {
+    err.contains("no matching ID found") || err.contains("failed to load snapshot") && err.contains("does not exist")
+}
+
 async fn browse_page(
     AxState(st): AxState<State>,
     Path((id, target, snap)): Path<(String, String, String)>,
@@ -2741,6 +2757,7 @@ async fn browse_page(
         Ok(e) => (e, String::new()),
         Err(e) => (vec![], format!("Couldn't read directory: {e:#}")),
     };
+    let gone = snapshot_gone(&err);
     let mut crumbs = vec![("/".to_string(), "/".to_string())];
     let mut acc = String::new();
     for part in path.split('/').filter(|p| !p.is_empty()) {
@@ -2775,6 +2792,7 @@ async fn browse_page(
         crumbs,
         entries,
         err,
+        gone,
         restore_dir,
         modes: OVERWRITE_MODES
             .iter()
@@ -3078,6 +3096,55 @@ mod tests {
             "duration_secs": null, "retries": 0, "file_errors": 0, "error": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn deleted_snapshots_have_no_link() {
+        let mut j = job(1, JobStatus::Success);
+        j.snapshot_id = Some("9f3c2a71aabb".into());
+        let hour = chrono::Duration::hours(1);
+        let deleted = |target: &str, until| HashMap::from([(("home".to_string(), target.to_string()), until)]);
+        let v = job_view("n", &j, &deleted("pcloud", j.started_at + hour));
+        assert!(v.snapshot_deleted && v.snapshot_href.is_empty());
+        assert_eq!(v.snapshot, "9f3c2a71", "the ID stays visible");
+        for keep in [HashMap::new(), deleted("kdrive", j.started_at + hour), deleted("pcloud", j.started_at - hour)] {
+            let v = job_view("n", &j, &keep);
+            assert!(!v.snapshot_deleted && v.snapshot_href.contains("/snapshots/9f3c2a71aabb"));
+        }
+        j.snapshot_id = None;
+        assert!(!job_view("n", &j, &deleted("pcloud", j.started_at + hour)).snapshot_deleted, "nothing to delete");
+    }
+
+    #[test]
+    fn missing_snapshots_are_explained() {
+        assert!(snapshot_gone(r#"HTTP 502: restic --no-lock: no matching ID found for prefix "bc3800731b""#));
+        assert!(snapshot_gone("failed to load snapshot bc380073: <snapshot/bc3800731b> does not exist"));
+        assert!(!snapshot_gone("HTTP 502: repository does not exist") && !snapshot_gone(""));
+        let page = |err: &str| {
+            BrowseTpl {
+                nav: "dashboard",
+                node_id: "n".into(),
+                node_name: "mac".into(),
+                target: "pcloud".into(),
+                snap: "9f3c2a71aabb".into(),
+                path: "/".into(),
+                parent: "/".into(),
+                crumbs: vec![],
+                entries: vec![],
+                err: err.into(),
+                gone: snapshot_gone(err),
+                restore_dir: String::new(),
+                modes: vec![],
+                flash: Flash::default(),
+            }
+            .render()
+            .unwrap()
+        };
+        let html = page("HTTP 502: no matching ID found");
+        assert!(html.contains("no longer exists") && html.contains(r#"href="/nodes/n/targets/pcloud/snapshots""#));
+        assert!(!html.contains("502") && !html.contains("Restore selected"), "{html}");
+        let html = page("HTTP 502: timeout");
+        assert!(html.contains("timeout") && html.contains("Restore selected"));
     }
 
     #[test]

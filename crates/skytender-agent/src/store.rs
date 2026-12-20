@@ -283,6 +283,26 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// After a plan's backups have been deleted: drops what is remembered about its runs up to
+    /// `until`. A new plan of the same name would otherwise count as backed up already and an
+    /// `every` schedule would wait for the old success to expire. Later runs are kept, and so is
+    /// the cron slot.
+    pub fn reset_plan_state(&self, plan: &str, until: DateTime<Utc>) -> Result<()> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        tx.execute(
+            "UPDATE plan_state SET last_attempt = NULL, last_finished = NULL, last_status = NULL, last_trigger = NULL,
+                    slot_failures = 0, consecutive_failures = 0 WHERE plan = ?1 AND last_attempt <= ?2",
+            params![plan, ts(until)],
+        )?;
+        tx.execute(
+            "UPDATE plan_state SET last_success = NULL WHERE plan = ?1 AND last_success <= ?2",
+            params![plan, ts(until)],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn add_deletion(&self, d: &Deletion) -> Result<i64> {
         let c = self.conn();
         c.execute("INSERT INTO deletions(body) VALUES (?1)", [serde_json::to_string(d)?])?;
@@ -421,6 +441,32 @@ mod tests {
         assert_eq!(j.upload_mbit_s(), Some(1.0));
         assert_eq!(s.recent_jobs(10, Some("p")).unwrap().len(), 3);
         assert_eq!(s.recent_jobs(10, Some("other")).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn deleted_backups_reset_the_plan_state() {
+        let s = Store::open_in_memory().unwrap();
+        let (t0, hour) = (Utc::now(), chrono::TimeDelta::hours(1));
+        for plan in ["gone", "other"] {
+            let id = s.job_started(JobKind::Backup, plan, "t", Trigger::Schedule, true, t0, Some(t0)).unwrap();
+            finish(&s, id, JobStatus::Success, Trigger::Schedule);
+        }
+        s.reset_plan_state("gone", t0 + hour).unwrap();
+        let slot = s.plan_state("gone").unwrap().last_slot;
+        assert!(slot.is_some(), "the cron slot stays served");
+        assert_eq!(
+            s.plan_state("gone").unwrap(),
+            PlanState { last_slot: slot, ..Default::default() },
+            "like a new plan"
+        );
+        assert!(s.plan_state("other").unwrap().last_success.is_some());
+
+        // a run of the new plan since the request counts; the old success before it doesn't
+        let id = s.job_started(JobKind::Backup, "other", "t", Trigger::Manual, true, t0 + hour * 2, None).unwrap();
+        finish(&s, id, JobStatus::Failed, Trigger::Manual);
+        s.reset_plan_state("other", t0 + hour).unwrap();
+        let st = s.plan_state("other").unwrap();
+        assert_eq!((st.last_success, st.last_status), (None, Some(JobStatus::Failed)));
     }
 
     #[test]
