@@ -327,7 +327,10 @@ struct RunView {
     job_id: i64,
     plan: String,
     target: String,
-    percent: String,
+    /// `None`: nothing to count yet (the bar shows activity instead).
+    percent: Option<String>,
+    /// What the percentage counts, after the "%".
+    percent_of: &'static str,
     detail: String,
     initial: bool,
     cancelling: bool,
@@ -570,22 +573,39 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
 }
 
 fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
+    let percent = |p: &skytender_proto::status::Progress| Some(format!("{:.0}", p.percent_done * 100.0));
     let (percent, detail) = match &r.progress {
-        Some(p) => (
-            format!("{:.0}", p.percent_done * 100.0),
-            format!(
-                "{} / {} · running for {}",
-                skytender_agent::fmt_bytes(p.bytes_done),
-                skytender_agent::fmt_bytes(p.total_bytes),
-                fmt_secs(p.seconds_elapsed)
+        Some(p) => match &p.step {
+            Some(step) if p.total_files > 0 => (
+                percent(p),
+                format!("{step} · {} / {} · running for {}", p.files_done, p.total_files, fmt_secs(p.seconds_elapsed)),
             ),
-        ),
-        None => ("0".into(), "starting …".into()),
+            Some(step) => (None, format!("{step} … · running for {}", fmt_secs(p.seconds_elapsed))),
+            None => {
+                let speed = p.transfer.map(|t| format!(" · uploading at {}", skytender_agent::fmt_transfer(&t)));
+                (
+                    percent(p),
+                    format!(
+                        "{} / {}{} · running for {}",
+                        skytender_agent::fmt_bytes(p.bytes_done),
+                        skytender_agent::fmt_bytes(p.total_bytes),
+                        speed.unwrap_or_default(),
+                        fmt_secs(p.seconds_elapsed)
+                    ),
+                )
+            }
+        },
+        None => (None, "starting …".into()),
     };
-    let detail = match r.kind {
-        JobKind::Backup if r.cancelling => "cancelling – removing the data uploaded so far from the target …".into(),
-        _ if r.cancelling => "cancelling …".into(),
-        _ => detail,
+    let step = r.progress.as_ref().and_then(|p| p.step.as_ref());
+    let (percent, detail) = match (r.kind, &r.progress) {
+        _ if !r.cancelling => (percent, detail),
+        // the data uploaded so far is being removed, step by step
+        (JobKind::Backup, Some(_)) if step.is_some() => (percent, format!("cancelling – {detail}")),
+        (JobKind::Backup, Some(_)) => (None, "cancelling – stopping the upload …".into()),
+        // agents that don't report the steps
+        (JobKind::Backup, None) => (None, "cancelling – removing the data uploaded so far from the target …".into()),
+        _ => (None, "cancelling …".into()),
     };
     let plan = match r.kind {
         JobKind::Backup => r.plan.clone(),
@@ -597,6 +617,7 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
         plan,
         target: r.target.clone(),
         percent,
+        percent_of: if r.kind == JobKind::Backup && step.is_none() { " read" } else { "" },
         detail,
         initial: r.initial,
         cancelling: r.cancelling,
@@ -2935,6 +2956,62 @@ async fn settings_kit(AxState(st): AxState<State>, Form(f): Form<SecretForm>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_jobs_show_speed_and_steps() {
+        use skytender_proto::status::{Progress, RunningJob, Transfer, Trigger};
+        let job = |kind, progress| RunningJob {
+            job_id: 1,
+            kind,
+            plan: "home".into(),
+            target: "pcloud".into(),
+            trigger: Trigger::Manual,
+            initial: false,
+            started_at: Utc::now(),
+            progress,
+            cancelling: false,
+        };
+        let backup = Progress {
+            percent_done: 0.64,
+            bytes_done: 64 << 20,
+            total_bytes: 100 << 20,
+            seconds_elapsed: 240,
+            ..Default::default()
+        };
+        let v = run_view(&job(JobKind::Backup, Some(backup.clone())));
+        assert_eq!(v.detail, "64.0 MiB / 100.0 MiB · running for 4 min", "agents that report no speed yet");
+        let transfer = Some(Transfer { bytes: 1, current_mbit_s: 92.3, average_mbit_s: 8.51 });
+        let v = run_view(&job(JobKind::Backup, Some(Progress { transfer, ..backup })));
+        assert_eq!((v.percent.as_deref(), v.percent_of), (Some("64"), " read"));
+        assert_eq!(v.detail, "64.0 MiB / 100.0 MiB · uploading at 92 Mbit/s (avg 8.5 Mbit/s) · running for 4 min");
+
+        let step = |files_done, total_files, percent_done| Progress {
+            percent_done,
+            files_done,
+            total_files,
+            seconds_elapsed: 5,
+            step: Some("deleting data files".into()),
+            ..Default::default()
+        };
+        let v = run_view(&job(JobKind::Delete, Some(step(4, 16, 0.25))));
+        assert_eq!((v.percent.as_deref(), v.percent_of), (Some("25"), ""));
+        assert_eq!(v.detail, "deleting data files · 4 / 16 · running for 5 s");
+        let v = run_view(&job(JobKind::Delete, Some(step(0, 0, 0.0))));
+        assert_eq!((v.percent, v.detail.as_str()), (None, "deleting data files … · running for 5 s"));
+        assert_eq!(run_view(&job(JobKind::Delete, None)).percent, None);
+
+        // cancelled: restic stops, then the uploaded data is removed
+        let cancelled = |kind, progress| run_view(&RunningJob { cancelling: true, ..job(kind, progress) });
+        let v = cancelled(JobKind::Backup, Some(Progress { percent_done: 0.64, ..Default::default() }));
+        assert_eq!((v.percent, v.detail.as_str()), (None, "cancelling – stopping the upload …"));
+        let v = cancelled(JobKind::Backup, Some(step(4, 16, 0.25)));
+        assert_eq!((v.percent.as_deref(), v.percent_of), (Some("25"), ""));
+        assert_eq!(v.detail, "cancelling – deleting data files · 4 / 16 · running for 5 s");
+        let v = cancelled(JobKind::Backup, None);
+        assert!(v.percent.is_none() && v.detail.contains("removing the data uploaded so far"));
+        let v = cancelled(JobKind::Delete, Some(step(4, 16, 0.25)));
+        assert_eq!((v.percent, v.detail.as_str()), (None, "cancelling …"));
+    }
 
     #[test]
     fn restore_destination_honours_a_typed_path() {

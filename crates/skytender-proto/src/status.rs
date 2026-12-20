@@ -222,6 +222,24 @@ pub struct Progress {
     pub seconds_elapsed: u64,
     pub seconds_remaining: Option<u64>,
     pub current_files: Vec<String>,
+    /// Backup only: data sent to the target so far (`bytes_done` counts what was read).
+    #[serde(default)]
+    pub transfer: Option<Transfer>,
+    /// Prune and delete: what is being done right now. `percent_done`, `files_done` and
+    /// `total_files` then count within this step; `total_files` is 0 while there's no count.
+    #[serde(default)]
+    pub step: Option<String>,
+}
+
+/// Transfer speed of a running job, as measured by rclone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Transfer {
+    /// Bytes transferred since the run started.
+    pub bytes: u64,
+    /// Mbit/s over the last few seconds.
+    pub current_mbit_s: f64,
+    /// Mbit/s since the run started.
+    pub average_mbit_s: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

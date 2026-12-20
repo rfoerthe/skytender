@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Transfer speed while a backup runs:** the node page, the overview and `skytender agent
+  status` show the current speed (last 10 seconds) and the average of the run in Mbit/s. It is
+  measured by rclone, so it counts what actually goes to the target, not how fast files are read.
+- **Progress while deleting backups, pruning and cancelling:** deleting and pruning stayed at
+  “0 %” until they were done, and a cancelled backup didn't show how far removing its upload was.
+  Now the page names the current step (removing the snapshots, finding data still in use,
+  repacking, deleting data files …) with its own count and percentage. While there's nothing to
+  count, the bar moves instead of showing 0 %.
+
 ### Changed
 - **The Mac stays awake during more jobs:** the agent now also prevents idle sleep on battery
   (`caffeinate -i`, in addition to `-s`, which only works on AC power), and does so for prune,
