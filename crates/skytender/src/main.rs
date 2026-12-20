@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use skytender_agent::config::{self, Loaded};
 use skytender_agent::control::{self, Request};
 use skytender_agent::{daemon, fmt_bytes};
-use skytender_proto::status::{AgentStatus, JobRecord};
+use skytender_proto::status::{AgentStatus, JobKind, JobRecord, Progress};
 
 mod migrate;
 mod setup;
@@ -611,15 +611,8 @@ async fn wait_for(state: &std::path::Path, plans: &[String]) -> Result<()> {
                 active = true;
                 last_job.insert(p.clone(), r.job_id);
                 match &r.progress {
-                    _ if r.cancelling => eprintln!("  {p}: cancelling …"),
-                    Some(pr) => eprintln!(
-                        "  {p}: {:5.1}%  {} / {}  {} files  ETA {}",
-                        pr.percent_done * 100.0,
-                        fmt_bytes(pr.bytes_done),
-                        fmt_bytes(pr.total_bytes),
-                        pr.files_done,
-                        pr.seconds_remaining.map(fmt_secs).unwrap_or_else(|| "?".into())
-                    ),
+                    pr if r.cancelling => eprintln!("  {p}: {}", fmt_cancelling(r.kind, pr.as_ref())),
+                    Some(pr) => eprintln!("  {p}: {}", fmt_progress(pr)),
                     None => eprintln!("  {p}: starting …"),
                 }
             } else if st.plans.iter().any(|s| &s.name == p && s.queued) {
@@ -670,6 +663,30 @@ fn fmt_secs(s: u64) -> String {
     }
 }
 
+fn fmt_progress(p: &Progress) -> String {
+    let percent = p.percent_done * 100.0;
+    match &p.step {
+        Some(step) if p.total_files > 0 => format!("{step}  {percent:.1}%  {} / {}", p.files_done, p.total_files),
+        Some(step) => format!("{step} …"),
+        None => format!(
+            "{percent:5.1}%  {} / {}  {} files{}  ETA {}",
+            fmt_bytes(p.bytes_done),
+            fmt_bytes(p.total_bytes),
+            p.files_done,
+            p.transfer.map(|t| format!("  {}", skytender_agent::fmt_transfer(&t))).unwrap_or_default(),
+            p.seconds_remaining.map(fmt_secs).unwrap_or_else(|| "?".into())
+        ),
+    }
+}
+
+/// A cancelled backup removes the data it uploaded, step by step; other jobs just stop.
+fn fmt_cancelling(kind: JobKind, progress: Option<&Progress>) -> String {
+    match progress {
+        Some(p) if kind == JobKind::Backup && p.step.is_some() => format!("cancelling: {}", fmt_progress(p)),
+        _ => "cancelling …".into(),
+    }
+}
+
 fn print_status(st: &AgentStatus) {
     println!("Node {} ({}) · Agent {} · rev {} · epoch {}", st.node_name, st.node_id, st.version, st.rev, st.epoch);
     println!(
@@ -693,21 +710,9 @@ fn print_status(st: &AgentStatus) {
     if !st.running.is_empty() {
         println!("\nRunning:");
         for r in &st.running {
-            let prog = r
-                .progress
-                .as_ref()
-                .map(|p| {
-                    format!(
-                        "{:.1}%  {} / {}  ETA {}",
-                        p.percent_done * 100.0,
-                        fmt_bytes(p.bytes_done),
-                        fmt_bytes(p.total_bytes),
-                        p.seconds_remaining.map(fmt_secs).unwrap_or_else(|| "?".into())
-                    )
-                })
-                .unwrap_or_else(|| "starting …".into());
+            let prog = r.progress.as_ref().map(fmt_progress).unwrap_or_else(|| "starting …".into());
             let init = if r.initial { " [initial backup]" } else { "" };
-            let prog = if r.cancelling { "cancelling …".to_string() } else { prog };
+            let prog = if r.cancelling { fmt_cancelling(r.kind, r.progress.as_ref()) } else { prog };
             println!("  #{} {} → {} ({}){init}  {prog}", r.job_id, r.plan, r.target, r.trigger);
         }
     }

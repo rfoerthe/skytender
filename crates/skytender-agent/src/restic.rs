@@ -18,7 +18,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 pub use skytender_proto::config::RcloneTransport;
-use skytender_proto::status::Progress;
+use skytender_proto::status::{Progress, Transfer};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -311,6 +311,78 @@ fn strip_rclone_log_prefix(line: &str) -> &str {
     }
 }
 
+/// How often rclone reports its transfer statistics during a backup.
+const RCLONE_STATS_INTERVAL: &str = "2s";
+/// The current speed is the average over this many seconds: pack files go out in bursts.
+const SPEED_WINDOW_SECS: f64 = 10.0;
+/// restic puts this before every line of the rclone it started (stdio transport).
+const RCLONE_LINE: &str = "rclone: ";
+
+/// Makes rclone log its transfer statistics as JSON lines (see [`TransferMeter::rclone_line`]).
+/// As environment variables, they also reach the rclone that restic starts (stdio transport).
+fn report_transfers(cmd: &mut Command) {
+    cmd.env("RCLONE_USE_JSON_LOG", "true")
+        .env("RCLONE_STATS", RCLONE_STATS_INTERVAL)
+        .env("RCLONE_STATS_LOG_LEVEL", "NOTICE");
+}
+
+/// Transfer speed of one restic run, from rclone's statistics.
+#[derive(Debug, Default)]
+struct TransferMeter {
+    /// (seconds since rclone started, bytes transferred); the last [`SPEED_WINDOW_SECS`].
+    samples: VecDeque<(f64, u64)>,
+}
+
+impl TransferMeter {
+    fn add(&mut self, elapsed: f64, bytes: u64) {
+        if self.samples.back().is_some_and(|(t, _)| elapsed <= *t) {
+            self.samples.clear(); // a new rclone process
+        }
+        self.samples.push_back((elapsed, bytes));
+        // keep one sample at or before the start of the window
+        while self.samples.len() > 2 && elapsed - self.samples[1].0 >= SPEED_WINDOW_SECS {
+            self.samples.pop_front();
+        }
+    }
+
+    /// `None` until rclone has reported something.
+    fn transfer(&self) -> Option<Transfer> {
+        let mbit = |bytes: u64, secs: f64| if secs > 0.0 { bytes as f64 * 8.0 / secs / 1e6 } else { 0.0 };
+        let (now, bytes) = *self.samples.back()?;
+        let (from, before) = if self.samples.len() > 1 { self.samples[0] } else { (0.0, 0) };
+        Some(Transfer {
+            bytes,
+            current_mbit_s: mbit(bytes.saturating_sub(before), now - from),
+            average_mbit_s: mbit(bytes, now),
+        })
+    }
+
+    /// Reads a line of rclone's log. Statistics are counted and swallowed (`None`); other
+    /// JSON messages come back as in rclone's text log (`ERROR : object: message`), and
+    /// anything else as it is.
+    fn rclone_line(&mut self, line: &str) -> Option<String> {
+        let parsed = line.starts_with('{').then(|| serde_json::from_str::<serde_json::Value>(line).ok()).flatten();
+        let Some(v) = parsed else { return Some(line.to_string()) };
+        if let Some(stats) = v.get("stats") {
+            if let (Some(t), Some(b)) =
+                (stats.get("elapsedTime").and_then(|x| x.as_f64()), stats.get("bytes").and_then(|x| x.as_u64()))
+            {
+                self.add(t, b);
+            }
+            return None;
+        }
+        let text = |key| v.get(key).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        let Some(msg) = text("msg") else { return Some(line.to_string()) };
+        let level = text("level").unwrap_or("notice").to_uppercase();
+        Some(match text("object") {
+            Some(object) => format!("{level} : {object}: {msg}"),
+            None => format!("{level} : {msg}"),
+        })
+    }
+}
+
+type SharedMeter = Arc<Mutex<TransferMeter>>;
+
 /// `rclone serve restic` on a Unix socket in a private directory.
 struct RcloneServer {
     child: tokio::process::Child,
@@ -346,7 +418,8 @@ pub fn remove_stale_sockets(dir: &Path) {
 
 impl Tools {
     /// Starts `rclone serve restic <path>` on a new socket in `dir` and waits until it accepts connections.
-    async fn start_rclone_server(&self, dir: &Path, path: &str) -> Result<RcloneServer> {
+    /// With a `meter`, rclone's transfer statistics go there.
+    async fn start_rclone_server(&self, dir: &Path, path: &str, meter: Option<&SharedMeter>) -> Result<RcloneServer> {
         create_private_dir(dir)?;
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(|e| anyhow::anyhow!("random numbers: {e}"))?;
@@ -370,13 +443,22 @@ impl Tools {
         if let Some(rc) = &self.rclone_config {
             c.env("RCLONE_CONFIG", rc);
         }
+        if meter.is_some() {
+            report_transfers(&mut c);
+        }
         let mut child = c.spawn().with_context(|| format!("starting {}", self.rclone.display()))?;
         let stderr: Arc<Mutex<VecDeque<String>>> = Default::default();
         if let Some(err) = child.stderr.take() {
             let tail = stderr.clone();
+            let meter = meter.cloned();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(err).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
+                    let l = match &meter {
+                        Some(m) => m.lock().unwrap_or_else(|e| e.into_inner()).rclone_line(&l),
+                        None => Some(l),
+                    };
+                    let Some(l) = l else { continue };
                     let mut t = tail.lock().unwrap_or_else(|e| e.into_inner());
                     if t.len() == RCLONE_STDERR_TAIL {
                         t.pop_front();
@@ -407,12 +489,19 @@ impl Tools {
 
     /// The restic command for `repo`, and the backend that must outlive it.
     async fn command(&self, repo: &Repo) -> Result<(Command, Backend)> {
+        self.metered_command(repo, None).await
+    }
+
+    /// Like [`Tools::command`]; with a `meter`, rclone reports its transfer statistics. The
+    /// rclone server's go to the `meter` directly; an rclone started by restic writes them to
+    /// restic's stderr, where the caller has to pick them up.
+    async fn metered_command(&self, repo: &Repo, meter: Option<&SharedMeter>) -> Result<(Command, Backend)> {
         let mut backend = Backend { url: repo.repository.clone(), repository: repo.repository.clone(), server: None };
         let mut c = Command::new(&self.restic);
         let safe = stdio_safe_repository(&repo.repository);
         match (self.rclone_transport, &self.socket_dir, rclone_path(&safe)) {
             (RcloneTransport::Socket, Some(dir), Some(path)) => {
-                let server = self.start_rclone_server(dir, path).await?;
+                let server = self.start_rclone_server(dir, path, meter).await?;
                 backend.url = format!("rest:http+unix://{}:/", server.socket.display());
                 backend.server = Some(server);
                 c.arg("-r").arg(&backend.url).arg("-o").arg(format!("rest.connections={}", repo.connections));
@@ -424,6 +513,9 @@ impl Tools {
                     .arg(format!("rclone.program={}", self.rclone.display()))
                     .arg("-o")
                     .arg(format!("rclone.connections={}", repo.connections));
+                if meter.is_some() {
+                    report_transfers(&mut c);
+                }
             }
         }
         c.arg("--cache-dir")
@@ -487,7 +579,12 @@ impl Tools {
     where
         F: FnMut(Progress) + Send,
     {
-        let (mut cmd, backend) = self.command(repo).await?;
+        let meter = SharedMeter::default();
+        let (mut cmd, backend) = self.metered_command(repo, Some(&meter)).await?;
+        let mut on_progress = |mut p: Progress| {
+            p.transfer = meter.lock().unwrap_or_else(|e| e.into_inner()).transfer();
+            on_progress(p);
+        };
         cmd.arg("backup").arg("--json").arg("--host").arg(&req.host);
         if req.exclude_caches {
             cmd.arg("--exclude-caches");
@@ -534,7 +631,19 @@ impl Tools {
                     _ => out_open = false,
                 },
                 line = stderr.next_line(), if err_open => match line {
-                    Ok(Some(l)) => handle_line(&l, &mut out, &mut on_progress, true),
+                    Ok(Some(l)) => {
+                        let l = match l.strip_prefix(RCLONE_LINE) {
+                            Some(r) => meter
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .rclone_line(r)
+                                .map(|r| format!("{RCLONE_LINE}{r}")),
+                            None => Some(l),
+                        };
+                        if let Some(l) = l {
+                            handle_line(&l, &mut out, &mut on_progress, true);
+                        }
+                    }
                     _ => err_open = false,
                 },
                 changed = cancel.changed(), if cancel_open => match changed {
@@ -593,6 +702,47 @@ impl JsonRun {
             *l = b.tidy(l);
         }
     }
+}
+
+/// A `[0:05] 50.00%  8 / 16 files deleted` progress line of restic's text output: done,
+/// total, and what is counted.
+pub fn parse_count(line: &str) -> Option<(u64, u64, &str)> {
+    let (_, rest) = line.trim().strip_prefix('[')?.split_once("] ")?;
+    let (_, rest) = rest.split_once('%')?;
+    let (done, rest) = rest.trim().split_once(" / ")?;
+    let (total, what) = rest.split_once(' ')?;
+    Some((done.trim().parse().ok()?, total.parse().ok()?, what.trim()))
+}
+
+/// What `restic prune` (text output) is doing, from one of its lines.
+pub fn prune_step(line: &str) -> Option<&'static str> {
+    let what = match parse_count(line) {
+        Some((_, _, what)) => what,
+        None => line.trim(),
+    };
+    const STEPS: [(&str, &str); 12] = [
+        ("loading", "loading the index"),
+        ("finding data", "finding data still in use"),
+        ("snapshots", "finding data still in use"),
+        ("collecting packs", "sorting out data files"),
+        ("packs processed", "sorting out data files"),
+        ("repacking", "repacking data files"),
+        ("packs repacked", "repacking data files"),
+        ("rebuilding index", "updating the index"),
+        ("indexes processed", "updating the index"),
+        ("old indexes deleted", "updating the index"),
+        ("removing", "deleting data files"),
+        ("files deleted", "deleting data files"),
+    ];
+    STEPS.iter().find(|(start, _)| what.starts_with(start)).map(|(_, step)| *step)
+}
+
+/// Bytes freed, from the `total prune:  47 blobs / 60.008 MiB` line of `restic prune`.
+pub fn prune_freed(line: &str) -> Option<u64> {
+    let (_, size) = line.trim().strip_prefix("total prune:")?.split_once(" / ")?;
+    let (value, unit) = size.trim().split_once(' ')?;
+    let exp = ["B", "KiB", "MiB", "GiB", "TiB"].iter().position(|u| *u == unit)?;
+    Some((value.parse::<f64>().ok()? * 1024f64.powi(exp as i32)).round() as u64)
 }
 
 /// Result of a restic run with JSON output (maintenance, restore).
@@ -665,6 +815,13 @@ impl JsonRun {
     }
 }
 
+/// A line of restic's output.
+enum Output<'a> {
+    Json(&'a serde_json::Value),
+    /// stdout only
+    Text(&'a str),
+}
+
 impl Tools {
     /// Runs restic with `args` (+ `--json`), passes every JSON line to `on_json`
     /// and aborts on `cancel` via SIGINT (SIGKILL after 30 s).
@@ -673,13 +830,56 @@ impl Tools {
         repo: &Repo,
         args: &[String],
         mut on_json: F,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> Result<JsonRun>
     where
         F: FnMut(&serde_json::Value) + Send,
     {
+        let on_output = |o: Output<'_>| {
+            if let Output::Json(v) = o {
+                on_json(v);
+            }
+        };
+        self.run(repo, args, true, on_output, cancel).await
+    }
+
+    /// Like [`Tools::run_json`], but with restic's text output: `on_line` gets every line of
+    /// stdout. `forget` and `prune` report no progress with `--json`, only as text (see
+    /// [`parse_count`]).
+    pub async fn run_text<F>(
+        &self,
+        repo: &Repo,
+        args: &[String],
+        mut on_line: F,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<JsonRun>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let on_output = |o: Output<'_>| {
+            if let Output::Text(l) = o {
+                on_line(l);
+            }
+        };
+        self.run(repo, args, false, on_output, cancel).await
+    }
+
+    async fn run<F>(
+        &self,
+        repo: &Repo,
+        args: &[String],
+        json: bool,
+        mut on_output: F,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<JsonRun>
+    where
+        F: FnMut(Output<'_>) + Send,
+    {
         let (mut cmd, backend) = self.command(repo).await?;
-        cmd.args(args).arg("--json").stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if json {
+            cmd.arg("--json");
+        }
         let mut child = cmd.spawn().with_context(|| format!("starting {}", self.restic.display()))?;
         let pid = child.id();
         let _awake = pid.and_then(crate::platform::keep_awake);
@@ -711,10 +911,16 @@ impl Tools {
                     }
                     _ => {}
                 }
-                on_json(&v);
+                on_output(Output::Json(&v));
                 return;
             }
-            if is_err && !t.is_empty() {
+            if !is_err {
+                on_output(Output::Text(t));
+            } else if !t.is_empty() {
+                // text output has no `exit_error` line; the lock error comes without "Fatal:"
+                if !json && (t.starts_with("Fatal: ") || t.starts_with("unable to create lock")) {
+                    out.exit_error = Some(t.to_string());
+                }
                 if out.stderr_tail.len() == STDERR_TAIL {
                     out.stderr_tail.remove(0);
                 }
@@ -879,6 +1085,7 @@ fn handle_line<F: FnMut(Progress)>(line: &str, out: &mut BackupOutcome, on_progr
                     seconds_elapsed: s.seconds_elapsed,
                     seconds_remaining: s.seconds_remaining,
                     current_files: s.current_files,
+                    ..Default::default()
                 });
                 return;
             }
@@ -1191,6 +1398,79 @@ mod tests {
     }
 
     #[test]
+    fn transfer_meter_measures_current_and_average_speed() {
+        let mut m = TransferMeter::default();
+        assert_eq!(m.transfer(), None);
+        // captured from rclone 1.76, shortened
+        let stats = |t: f64, b: u64| {
+            format!(
+                r#"{{"level":"notice","msg":"\nTransferred: …","stats":{{"bytes":{b},"elapsedTime":{t},"speed":1.5}},"source":"accounting/stats.go:554"}}"#
+            )
+        };
+        assert_eq!(m.rclone_line(&stats(2.0, 1_000_000)), None);
+        let t = m.transfer().unwrap();
+        assert_eq!((t.bytes, t.current_mbit_s, t.average_mbit_s), (1_000_000, 4.0, 4.0));
+        // 1 MB every 2 s until 20 s, then nothing for 10 s
+        for i in 2..=10 {
+            m.rclone_line(&stats(2.0 * i as f64, i * 1_000_000));
+        }
+        let t = m.transfer().unwrap();
+        assert_eq!((t.current_mbit_s, t.average_mbit_s), (4.0, 4.0));
+        for i in 11..=15 {
+            m.rclone_line(&stats(2.0 * i as f64, 10_000_000));
+        }
+        let t = m.transfer().unwrap();
+        assert_eq!((t.bytes, t.current_mbit_s), (10_000_000, 0.0));
+        assert!((t.average_mbit_s - 80.0 / 30.0).abs() < 1e-9);
+        assert!(m.samples.len() <= 6, "only the window is kept: {}", m.samples.len());
+        // a new rclone starts counting again
+        m.rclone_line(&stats(1.0, 500_000));
+        assert_eq!(m.transfer().unwrap().current_mbit_s, 4.0);
+    }
+
+    #[test]
+    fn rclone_json_messages_read_like_its_text_log() {
+        let mut m = TransferMeter::default();
+        let l = r#"{"time":"2026-12-20T18:42:02.95+01:00","level":"critical","msg":"Failed to create file system for \"zz:foo\": didn't find section in config file (\"zz\")","source":"cmd/cmd.go:102"}"#;
+        assert_eq!(
+            m.rclone_line(l).unwrap(),
+            r#"CRITICAL : Failed to create file system for "zz:foo": didn't find section in config file ("zz")"#
+        );
+        let l = r#"{"level":"error","msg":"Post request put error: 502","object":"data/ab","source":"x"}"#;
+        assert_eq!(m.rclone_line(l).unwrap(), "ERROR : data/ab: Post request put error: 502");
+        assert_eq!(m.rclone_line("plain text").unwrap(), "plain text");
+        assert_eq!(m.rclone_line("{broken").unwrap(), "{broken");
+        assert_eq!(m.transfer(), None);
+    }
+
+    #[test]
+    fn reads_prune_progress() {
+        assert_eq!(parse_count("[0:05] 50.00%  8 / 16 files deleted"), Some((8, 16, "files deleted")));
+        assert_eq!(parse_count("[1:02:03] 100.00%  4 / 4 old indexes deleted"), Some((4, 4, "old indexes deleted")));
+        for l in ["", "loading all snapshots...", "[0:05] 12 snapshots", "removing 16 old packs", "done"] {
+            assert_eq!(parse_count(l), None, "{l}");
+        }
+        for (line, step) in [
+            ("loading indexes...", "loading the index"),
+            ("finding data that is still in use for 1 snapshots", "finding data still in use"),
+            ("[0:00] 100.00%  1 / 1 snapshots", "finding data still in use"),
+            ("[0:00] 100.00%  26 / 26 packs processed", "sorting out data files"),
+            ("[0:07] 20.00%  2 / 10 packs repacked", "repacking data files"),
+            ("[0:00] 100.00%  4 / 4 old indexes deleted", "updating the index"),
+            ("removing 16 old packs", "deleting data files"),
+            ("[0:00] 100.00%  16 / 16 files deleted", "deleting data files"),
+        ] {
+            assert_eq!(prune_step(line), Some(step), "{line}");
+        }
+        assert_eq!(prune_step("remaining:            29 blobs / 40.004 MiB"), None);
+        assert_eq!(prune_step("done"), None);
+
+        assert_eq!(prune_freed("total prune:          47 blobs / 60.500 MiB"), Some(63_438_848));
+        assert_eq!(prune_freed("total prune:           0 blobs / 0 B"), Some(0));
+        assert_eq!(prune_freed("to delete:            47 blobs / 60.008 MiB"), None);
+    }
+
+    #[test]
     fn error_text_prefers_fatal() {
         let (out, _) = feed(&[
             ("some noise", true),
@@ -1427,6 +1707,56 @@ mod tests {
             };
             tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
         }
+    }
+
+    /// With real restic and rclone (skipped when they're missing): both transports report how
+    /// fast the data goes out, not how fast it is read.
+    #[tokio::test]
+    async fn backup_reports_transfer_speed() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("restic or rclone not on PATH – skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let mut noise = vec![0u8; 24 << 20];
+        getrandom::fill(&mut noise).unwrap();
+        std::fs::write(d.path().join("data"), noise).unwrap();
+        generate_password_file(&d.path().join("pw")).unwrap();
+        let run = |transport: RcloneTransport| {
+            let tools = Tools {
+                restic: restic.clone(),
+                rclone: rclone.clone(),
+                rclone_config: None,
+                cache_dir: d.path().join(format!("cache-{transport:?}")),
+                rclone_transport: transport,
+                socket_dir: Some(d.path().join("s")),
+            };
+            let repo = Repo {
+                repository: format!("rclone::local:{}/repo-{transport:?}", d.path().display()),
+                password_file: d.path().join("pw"),
+                connections: 2,
+            };
+            let req = BackupRequest {
+                paths: vec![d.path().join("data").display().to_string()],
+                host: "test".into(),
+                limit_upload_kib: Some(2048), // 16.8 Mbit/s: about 12 s
+                ..Default::default()
+            };
+            async move {
+                tools.init(&repo).await.expect("restic init");
+                let (_tx, cancel) = watch::channel(false);
+                let mut seen = vec![];
+                let out = tools.backup(&repo, &req, |p| seen.push(p), cancel).await.unwrap();
+                assert_eq!(out.exit_code, Some(exit::OK), "{transport:?}: {:?}", out.error_text());
+                assert!(out.stderr_tail.is_empty(), "statistics aren't messages: {:?}", out.stderr_tail);
+                let last = seen.iter().rev().find_map(|p| p.transfer).expect("no transfer statistics");
+                assert!(last.bytes > 8 << 20 && last.bytes < 26 << 20, "{transport:?}: {last:?}");
+                for v in [last.current_mbit_s, last.average_mbit_s] {
+                    assert!((5.0..30.0).contains(&v), "{transport:?}: {last:?}");
+                }
+            }
+        };
+        tokio::join!(run(RcloneTransport::Socket), run(RcloneTransport::Stdio));
     }
 
     #[test]

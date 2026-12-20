@@ -244,6 +244,12 @@ progress { -webkit-appearance: none; appearance: none; height: 6px; border: none
 progress::-webkit-progress-bar { background: var(--track); border-radius: var(--r-full); }
 progress::-webkit-progress-value { background: var(--run); border-radius: var(--r-full); }
 progress::-moz-progress-bar { background: var(--run); border-radius: var(--r-full); }
+/* No value: the job is busy, but there's nothing to count (yet). */
+progress:indeterminate { background: linear-gradient(90deg, transparent, var(--run), transparent) 0 0 / 40% 100% no-repeat var(--track); animation: busy 1.6s ease-in-out infinite alternate; }
+progress:indeterminate::-webkit-progress-bar { background: transparent; }
+progress:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes busy { to { background-position: 100% 0; } }
+@media (prefers-reduced-motion: reduce) { progress:indeterminate { animation: none; background-position: 50% 0; } }
 /* Running job box (div.run). Not ".run" alone: status dots are ".dot.run" too, and the margin
    would push them out of line. */
 div.run { font-size: var(--fs-sm); margin: 0 0 var(--s2); }

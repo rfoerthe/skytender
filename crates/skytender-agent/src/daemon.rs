@@ -11,7 +11,9 @@ use skytender_pki::discovery::{Announcement, Announcer, UNPAIRED};
 use skytender_proto::api::{ConfigConflict, ManagedConfig, NodeStatus, RestoreRequest};
 use skytender_proto::config::Target;
 use skytender_proto::event::EventKind;
-use skytender_proto::status::{AgentStatus, JobKind, JobRecord, JobStatus, PlanStatus, PowerInfo, RunningJob, Trigger};
+use skytender_proto::status::{
+    AgentStatus, JobKind, JobRecord, JobStatus, PlanStatus, PowerInfo, Progress, RunningJob, Trigger,
+};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 
@@ -48,6 +50,18 @@ struct Running {
     cancel: watch::Sender<bool>,
     /// Cancelled on request (not by the agent shutting down).
     cancelling: bool,
+}
+
+impl Running {
+    /// The job's progress. Steps come without a clock of their own (restic is silent during
+    /// some of them), so their elapsed time is that of the job.
+    fn current_progress(&self) -> Option<Progress> {
+        let mut p = self.progress.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        if p.step.is_some() {
+            p.seconds_elapsed = (Utc::now() - self.started_at).num_seconds().max(0) as u64;
+        }
+        Some(p)
+    }
 }
 
 struct Daemon {
@@ -1025,7 +1039,7 @@ impl Daemon {
                 trigger: r.trigger,
                 initial: r.initial,
                 started_at: r.started_at,
-                progress: r.progress.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                progress: r.current_progress(),
                 cancelling: r.cancelling,
             })
             .collect();

@@ -57,8 +57,8 @@
         <td>{% if n.running.is_empty() %}<span class="sub">Idle</span>{% endif %}
           {% for r in n.running %}
           <div class="run"><span class="what">{{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}
-            <span class="sub">· {{ r.percent }} %</span></span>
-          <progress max="100" value="{{ r.percent }}"></progress> <div class="sub">{{ r.detail }}</div></div>
+            {% if let Some(p) = r.percent %}<span class="sub">· {{ p }} %</span>{% endif %}</span>
+          <progress max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress> <div class="sub">{{ r.detail }}</div></div>
           {% endfor %}</td>
       </tr>
     {% endfor %}

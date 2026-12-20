@@ -98,6 +98,19 @@ const MACOS_FDA_HINT: &str = "macOS denied access: allow /usr/local/bin/skytende
 
 pub type SharedProgress = Arc<Mutex<Option<Progress>>>;
 
+/// Shows `step` as what the job is doing, with `count` (done, total) if there is one. The
+/// daemon fills in the elapsed time.
+fn show_step(progress: &SharedProgress, step: &str, count: Option<(u64, u64)>) {
+    let (done, total) = count.unwrap_or_default();
+    *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress {
+        percent_done: if total > 0 { done as f64 / total as f64 } else { 0.0 },
+        files_done: done,
+        total_files: total,
+        step: Some(step.to_string()),
+        ..Default::default()
+    });
+}
+
 /// Stop signals of a job. `cancel` stops it (SIGINT to restic); `shutdown` says the agent is
 /// stopping. A job stopped by `cancel` alone was cancelled on request: it ends as
 /// `Cancelled`, and a cancelled backup removes the data it uploaded.
@@ -135,10 +148,10 @@ pub async fn run_job(spec: JobSpec, store: Arc<Store>, progress: SharedProgress,
     restic::heal_cache_dir_logged(&spec.tools.cache_dir, CACHE_HEAL_MIN_AGE);
     let r = match spec.kind {
         JobKind::Backup => run_backup(&spec, &store, progress, &stop).await,
-        JobKind::Prune => run_prune(&spec, stop.cancel.clone()).await,
+        JobKind::Prune => run_prune(&spec, &progress, stop.cancel.clone()).await,
         JobKind::Check | JobKind::Verify => run_check(&spec, stop.cancel.clone()).await,
         JobKind::Restore => run_restore(&spec, progress, stop.cancel.clone()).await,
-        JobKind::Delete => run_delete(&spec, stop.cancel.clone()).await,
+        JobKind::Delete => run_delete(&spec, &progress, stop.cancel.clone()).await,
     };
     let mut rec = match r {
         Ok(rec) => rec,
@@ -250,9 +263,7 @@ async fn run_backup(spec: &JobSpec, store: &Store, progress: SharedProgress, sto
     };
     let mut rec = to_record(spec, &outcome);
     if rec.status == JobStatus::Interrupted && stop.by_request() {
-        // The progress bar would otherwise stay frozen at the point of the cancel.
-        *progress.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let (detail, error) = remove_partial_upload(spec, &spec.prune_repo(), stop.shutdown.clone()).await;
+        let (detail, error) = remove_partial_upload(spec, &spec.prune_repo(), &progress, stop.shutdown.clone()).await;
         rec.status = JobStatus::Cancelled;
         rec.detail = Some(detail);
         rec.error = error;
@@ -267,13 +278,15 @@ async fn run_backup(spec: &JobSpec, store: &Store, progress: SharedProgress, sto
 async fn remove_partial_upload(
     spec: &JobSpec,
     repo: &Repo,
+    progress: &SharedProgress,
     shutdown: watch::Receiver<bool>,
 ) -> (String, Option<String>) {
     tracing::info!(task = %spec.key, repo = %repo.repository, "Backup cancelled – removing the data it uploaded");
-    let args: Vec<String> = ["prune", "--max-unused", "unlimited"].iter().map(|s| s.to_string()).collect();
+    // replaces the backup's progress, which would otherwise stay frozen at the point of the cancel
+    show_step(progress, "removing the uploaded data", None);
     const LATER: &str = "the target's next prune removes it";
-    let run = match run_unlocking(spec, repo, &args, |_| {}, shutdown).await {
-        Ok(run) => run,
+    let (run, freed) = match prune(spec, repo, &["--max-unused", "unlimited"], progress, shutdown).await {
+        Ok(r) => r,
         Err(e) => {
             return (
                 "Cancelled; the uploaded data could not be removed".into(),
@@ -287,7 +300,6 @@ async fn remove_partial_upload(
         }
         Some(exit::REPO_MISSING) => ("Cancelled – nothing had been uploaded".into(), None),
         Some(exit::OK) => {
-            let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
             tracing::info!(task = %spec.key, freed, "Data of the cancelled backup removed");
             (format!("Cancelled – {} of uploaded data removed from the target", crate::fmt_bytes(freed)), None)
         }
@@ -314,17 +326,39 @@ async fn run_unlocking<F>(
 where
     F: FnMut(&serde_json::Value) + Send,
 {
-    let mut unlocked = false;
-    loop {
-        let run = spec.tools.run_json(repo, args, &mut on_json, cancel.clone()).await?;
-        if run.exit_code == Some(exit::LOCKED) && !unlocked && !run.cancelled {
-            tracing::warn!(repo = %repo.repository, "Repo locked – removing stale locks");
-            spec.tools.unlock(repo).await?;
-            unlocked = true;
-            continue;
-        }
+    let run = spec.tools.run_json(repo, args, &mut on_json, cancel.clone()).await?;
+    if !unlock_after(spec, repo, &run).await? {
         return Ok(run);
     }
+    spec.tools.run_json(repo, args, &mut on_json, cancel).await
+}
+
+/// [`run_unlocking`] with restic's text output (for its progress).
+async fn run_text_unlocking<F>(
+    spec: &JobSpec,
+    repo: &Repo,
+    args: &[String],
+    mut on_line: F,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<restic::JsonRun>
+where
+    F: FnMut(&str) + Send,
+{
+    let run = spec.tools.run_text(repo, args, &mut on_line, cancel.clone()).await?;
+    if !unlock_after(spec, repo, &run).await? {
+        return Ok(run);
+    }
+    spec.tools.run_text(repo, args, &mut on_line, cancel).await
+}
+
+/// Removes stale locks if `run` failed because of a lock; `true`: run it again.
+async fn unlock_after(spec: &JobSpec, repo: &Repo, run: &restic::JsonRun) -> anyhow::Result<bool> {
+    if run.exit_code != Some(exit::LOCKED) || run.cancelled {
+        return Ok(false);
+    }
+    tracing::warn!(repo = %repo.repository, "Repo locked – removing stale locks");
+    spec.tools.unlock(repo).await?;
+    Ok(true)
 }
 
 /// Status and error text of a maintenance/restore run.
@@ -375,18 +409,40 @@ async fn wait_or_cancel(d: std::time::Duration, cancel: &mut watch::Receiver<boo
     }
 }
 
+/// `prune` with its progress. Returns the run and the bytes it freed.
+async fn prune(
+    spec: &JobSpec,
+    repo: &Repo,
+    options: &[&str],
+    progress: &SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<(restic::JsonRun, u64)> {
+    let args: Vec<String> = ["prune"].iter().chain(options).map(|s| s.to_string()).collect();
+    let mut freed = 0;
+    let on_line = |l: &str| {
+        if let Some(step) = restic::prune_step(l) {
+            show_step(progress, step, restic::parse_count(l).map(|(done, total, _)| (done, total)));
+        } else if let Some(b) = restic::prune_freed(l) {
+            freed = b;
+        }
+    };
+    let run = run_text_unlocking(spec, repo, &args, on_line, cancel).await?;
+    Ok((run, freed))
+}
+
 /// `prune` after a `forget`, repeated while the backend still lists deleted snapshots.
-/// `None`: stopped while waiting to repeat it.
+/// Returns the last run and the bytes it freed. `None`: stopped while waiting to repeat it.
 async fn prune_settled(
     spec: &JobSpec,
     repo: &Repo,
+    progress: &SharedProgress,
     mut cancel: watch::Receiver<bool>,
-) -> anyhow::Result<Option<restic::JsonRun>> {
+) -> anyhow::Result<Option<(restic::JsonRun, u64)>> {
     let mut attempt = 0;
     loop {
-        let run = run_unlocking(spec, repo, &["prune".to_string()], |_| {}, cancel.clone()).await?;
+        let (run, freed) = prune(spec, repo, &[], progress, cancel.clone()).await?;
         if attempt == STALE_LISTING_RETRIES || run.cancelled || !stale_snapshot_listing(&run) {
-            return Ok(Some(run));
+            return Ok(Some((run, freed)));
         }
         attempt += 1;
         tracing::warn!(
@@ -395,6 +451,7 @@ async fn prune_settled(
             "prune saw a snapshot that no longer exists (backend listing lags behind forget) – retrying in {} s",
             STALE_LISTING_DELAY.as_secs()
         );
+        show_step(progress, "waiting for the storage to update its file list", None);
         if wait_or_cancel(STALE_LISTING_DELAY, &mut cancel).await {
             return Ok(None);
         }
@@ -402,8 +459,13 @@ async fn prune_settled(
 }
 
 /// `forget` for each plan with its retention, then a single `prune`.
-async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+async fn run_prune(
+    spec: &JobSpec,
+    progress: &SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<JobRecord> {
     let repo = spec.prune_repo();
+    show_step(progress, "removing expired snapshots", None);
     let mut removed = 0usize;
     let mut kept_all = Vec::new();
     for (plan, r) in &spec.retention {
@@ -458,7 +520,7 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
         }
         removed += n;
     }
-    let Some(run) = prune_settled(spec, &repo, cancel).await? else {
+    let Some((run, freed)) = prune_settled(spec, &repo, progress, cancel).await? else {
         let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
         rec.detail = Some(format!("{removed} snapshot(s) removed, prune interrupted"));
         return Ok(rec);
@@ -466,7 +528,6 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
     let (status, err) = outcome(&run);
     let mut rec = spec.record(status, err.map(|e| format!("prune: {e}")));
     rec.exit_code = run.exit_code;
-    let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
     let mut detail = format!("{removed} snapshot(s) removed, {} freed", crate::fmt_bytes(freed));
     if !kept_all.is_empty() {
         detail.push_str(&format!(" (no retention rule: {})", kept_all.join(", ")));
@@ -482,7 +543,11 @@ const FORGET_CHUNK: usize = 200;
 /// Deletes all backups of one plan: `forget` for exactly its snapshots, then `prune`. The
 /// repo itself stays, also when it's empty afterwards; snapshots of other plans are kept.
 /// Running it again after a failure picks up where it stopped.
-async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Result<JobRecord> {
+async fn run_delete(
+    spec: &JobSpec,
+    progress: &SharedProgress,
+    cancel: watch::Receiver<bool>,
+) -> anyhow::Result<JobRecord> {
     let (plan, until) = spec.delete.as_ref().context("deletion without a plan")?;
     if !spec.password_file.exists() {
         bail!("the password file {} is missing", spec.password_file.display());
@@ -498,6 +563,7 @@ async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Re
         rec
     };
 
+    show_step(progress, "listing the snapshots", None);
     let mut listed: anyhow::Result<Vec<SnapshotInfo>> = Ok(vec![]);
     let args: Vec<String> = ["--no-lock", "snapshots"].iter().map(|s| s.to_string()).collect();
     let on_list = |v: &serde_json::Value| {
@@ -517,17 +583,24 @@ async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Re
     let ids = restic::plan_snapshots(&listed?, plan, *until);
     tracing::info!(%plan, repo = %repo.repository, snapshots = ids.len(), "Deleting all backups of the plan");
 
+    let show_forgotten = |n: usize| show_step(progress, "removing the snapshots", Some((n as u64, ids.len() as u64)));
+    show_forgotten(0);
     let mut removed = 0;
     for chunk in ids.chunks(FORGET_CHUNK) {
         let mut args = vec!["forget".to_string()];
         args.extend_from_slice(chunk);
-        let run = run_unlocking(spec, &repo, &args, |_| {}, cancel.clone()).await?;
+        let on_line = |l: &str| {
+            if let Some((done, _, _)) = restic::parse_count(l) {
+                show_forgotten(removed + done as usize);
+            }
+        };
+        let run = run_text_unlocking(spec, &repo, &args, on_line, cancel.clone()).await?;
         if outcome(&run).0 != JobStatus::Success {
             return Ok(failed(&run, "forget", removed));
         }
         removed += chunk.len();
     }
-    let Some(run) = prune_settled(spec, &repo, cancel).await? else {
+    let Some((run, freed)) = prune_settled(spec, &repo, progress, cancel).await? else {
         let mut rec = spec.record(JobStatus::Interrupted, Some("interrupted".into()));
         rec.detail = Some(format!("{removed} snapshot(s) removed, their data not yet"));
         return Ok(rec);
@@ -535,7 +608,6 @@ async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Re
     if outcome(&run).0 != JobStatus::Success {
         return Ok(failed(&run, "prune", removed));
     }
-    let freed = run.summary.as_ref().map(|s| u(s, &["bytes", "remove_total"])).unwrap_or(0);
     let mut rec = spec.record(JobStatus::Success, None);
     rec.exit_code = run.exit_code;
     rec.detail = Some(format!("{plan}: {removed} snapshot(s) removed, {} freed", crate::fmt_bytes(freed)));
@@ -652,7 +724,7 @@ async fn run_restore(
                     total_files: u(v, &["total_files"]),
                     seconds_elapsed: u(v, &["seconds_elapsed"]),
                     seconds_remaining: v.get("seconds_remaining").and_then(|x| x.as_u64()),
-                    current_files: vec![],
+                    ..Default::default()
                 });
             }
         },
@@ -983,11 +1055,12 @@ remote = "r""#,
         s.state_dir = d.path().join("state");
         s.secrets_dir = d.path().join("secrets");
         let store = Arc::new(Store::open_in_memory().unwrap());
+        let progress = SharedProgress::default();
         let go = |s: JobSpec| {
-            let store = store.clone();
+            let (store, progress) = (store.clone(), progress.clone());
             async move {
                 let ((_c, cancel), (_s, shutdown)) = (watch::channel(false), watch::channel(false));
-                run_job(s, store, Default::default(), Stop { cancel, shutdown }).await
+                run_job(s, store, progress, Stop { cancel, shutdown }).await
             }
         };
         // "keep" backs up one file, "gone" that file (shared data) and a big one of its own.
@@ -1039,7 +1112,10 @@ remote = "r""#,
         let rec = go(del.clone()).await;
         assert_eq!(rec.status, JobStatus::Success, "{rec:?}");
         assert!(rec.detail.as_deref().unwrap().contains("2 snapshot(s) removed"), "{rec:?}");
-        assert!(rec.bytes_processed.unwrap() >= 3 << 20, "{rec:?}");
+        assert!((3 << 20..4 << 20).contains(&rec.bytes_processed.unwrap()), "{rec:?}");
+        let last = progress.lock().unwrap().clone().unwrap();
+        assert_eq!(last.step.as_deref(), Some("deleting data files"), "{last:?}");
+        assert!(last.total_files > 0 && last.files_done == last.total_files && last.percent_done == 1.0, "{last:?}");
         assert_eq!(plans().await, ["gone", "keep"]);
 
         // Again (as after an interruption): nothing left to do, no error.
@@ -1106,12 +1182,13 @@ remote = "r""#,
 
         // Starts the backup, waits until a full pack (16 MiB) is uploaded, then stops it. With one
         // connection at most one pack is in flight, and rclone deletes that one when restic stops.
+        let progress = SharedProgress::default();
         let run = |shutdown: bool| {
-            let (s, store, packs) = (s.clone(), store.clone(), packs.clone());
+            let (s, store, packs, progress) = (s.clone(), store.clone(), packs.clone(), progress.clone());
             async move {
                 let (cancel_tx, cancel) = watch::channel(false);
                 let (shutdown_tx, sd) = watch::channel(false);
-                let job = tokio::spawn(run_job(s, store, Default::default(), Stop { cancel, shutdown: sd }));
+                let job = tokio::spawn(run_job(s, store, progress, Stop { cancel, shutdown: sd }));
                 let t = std::time::Instant::now();
                 while bytes_under(&packs) < 20 << 20 {
                     assert!(t.elapsed().as_secs() < 60, "no pack uploaded");
@@ -1129,7 +1206,10 @@ remote = "r""#,
         assert_eq!(rec.status, JobStatus::Cancelled, "{rec:?}");
         assert_eq!(rec.error, None);
         assert!(rec.detail.as_deref().unwrap().contains("removed from the target"), "{rec:?}");
-        eprintln!("{}", rec.detail.as_deref().unwrap());
+        assert!(!rec.detail.as_deref().unwrap().contains("– 0 B"), "{rec:?}");
+        let last = progress.lock().unwrap().clone().unwrap();
+        assert_eq!(last.step.as_deref(), Some("deleting data files"), "{last:?}");
+        assert!(last.total_files > 0 && last.files_done == last.total_files, "{last:?}");
         assert_eq!(bytes_under(&packs), 0, "the cancelled backup's packs are gone");
         assert!(packs.parent().unwrap().join("config").is_file(), "the repo itself stays");
 

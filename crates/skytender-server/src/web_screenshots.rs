@@ -60,7 +60,8 @@ fn run(plan: &str, target: &str, pct: &str, detail: &str) -> RunView {
         job_id: 1,
         plan: plan.into(),
         target: target.into(),
-        percent: pct.into(),
+        percent: Some(pct.into()),
+        percent_of: " read",
         detail: detail.into(),
         initial: false,
         cancelling: false,
@@ -157,7 +158,12 @@ fn render_screenshot_pages() {
             2,
             ("up to date (rev 6)", "ok"),
             "ooooowooooooor",
-            vec![run("home", "pcloud", "64", "2.1 GiB / 3.3 GiB · running for 4 min")],
+            vec![run(
+                "home",
+                "pcloud",
+                "64",
+                "2.1 GiB / 3.3 GiB · uploading at 92 Mbit/s (avg 85 Mbit/s) · running for 4 min",
+            )],
         ),
         nv(
             "homelab-vm",
@@ -219,7 +225,12 @@ fn render_screenshot_pages() {
             2,
             ("up to date (rev 6)", "ok"),
             "",
-            vec![run("home", "pcloud", "64", "2.1 GiB / 3.3 GiB · running for 4 min")],
+            vec![run(
+                "home",
+                "pcloud",
+                "64",
+                "2.1 GiB / 3.3 GiB · uploading at 92 Mbit/s (avg 85 Mbit/s) · running for 4 min",
+            )],
         )
     };
     let plan = |name: &str,
