@@ -77,8 +77,6 @@ pub struct BackupRequest {
     pub tags: Vec<String>,
     pub limit_upload_kib: Option<u32>,
     pub limit_download_kib: Option<u32>,
-    /// Keep the machine awake during the run.
-    pub keep_awake: bool,
 }
 
 /// Final summary line of `restic backup --json`.
@@ -514,7 +512,7 @@ impl Tools {
 
         let mut child = cmd.spawn().with_context(|| format!("starting {}", self.restic.display()))?;
         let pid = child.id();
-        let _awake = if req.keep_awake { pid.and_then(crate::platform::keep_awake) } else { None };
+        let _awake = pid.and_then(crate::platform::keep_awake);
 
         let mut stdout = BufReader::new(child.stdout.take().context("stdout missing")?).lines();
         let mut stderr = BufReader::new(child.stderr.take().context("stderr missing")?).lines();
@@ -674,7 +672,6 @@ impl Tools {
         &self,
         repo: &Repo,
         args: &[String],
-        keep_awake: bool,
         mut on_json: F,
         mut cancel: watch::Receiver<bool>,
     ) -> Result<JsonRun>
@@ -685,7 +682,7 @@ impl Tools {
         cmd.args(args).arg("--json").stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().with_context(|| format!("starting {}", self.restic.display()))?;
         let pid = child.id();
-        let _awake = if keep_awake { pid.and_then(crate::platform::keep_awake) } else { None };
+        let _awake = pid.and_then(crate::platform::keep_awake);
         let mut stdout = BufReader::new(child.stdout.take().context("stdout missing")?).lines();
         let mut stderr = BufReader::new(child.stderr.take().context("stderr missing")?).lines();
         let mut out = JsonRun::default();
@@ -1528,7 +1525,7 @@ mod tests {
         assert_eq!(stdio.snapshots(&repo).await.unwrap().len(), 1);
         assert!(stdio.backup(&repo, &req, |_| {}, rx.clone()).await.unwrap().exit_code == Some(exit::OK));
         assert_eq!(tools.snapshots(&repo).await.unwrap().len(), 2);
-        let run = tools.run_json(&repo, &["check".to_string()], false, |_| {}, rx.clone()).await.unwrap();
+        let run = tools.run_json(&repo, &["check".to_string()], |_| {}, rx.clone()).await.unwrap();
         assert_eq!(run.exit_code, Some(exit::OK), "{}", run.error_text());
         assert_eq!(sockets_in(&socks), 0, "every call removes its socket");
 

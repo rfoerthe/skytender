@@ -19,7 +19,7 @@ packaging/                    systemd unit, launchd plist, installation guide
 | Retries | after `retry_delay` (30 min); cron plans at most `max_retries` (3) per scheduled run, interrupted runs always; manual runs don't trigger retries |
 | Laptop conditions | `ac_only`, `min_battery`, `wake_delay` – postpone the run without using up a scheduled slot. The status shows the reason ("Wake delay, 2 min left") |
 | Sleep | detected via the jump between the wall clock and the monotonic clock (which stands still during sleep) → `awake_since`, event `woke` |
-| Keeping awake | macOS: `caffeinate -s -w <restic-pid>` (power assertion, only effective on AC power) |
+| Keeping awake | macOS: `caffeinate -i -s -w <restic-pid>` for every restic job (`-i`: no idle sleep, on battery too; `-s`: no system sleep, only effective on AC power) |
 | Power status | macOS `pmset -g batt`, Linux `/sys/class/power_supply` (peripheral batteries such as mice are ignored; no battery = mains) |
 | Runner | `restic backup --json`, progress every 5 s, summary → job history; JSON errors counted per file; `retrying` lines counted (provider stability, e.g. kDrive) |
 | Repo management | Repo `rclone:<remote>:<base_path>/<node-id>`; on the first run, generate a password (32 bytes, file 0600) + `restic init`; if a repo already exists there, **nothing is overwritten** (clear error message); exit 10 → init, exit 11 → `unlock` (stale locks only), one attempt each |
@@ -111,7 +111,7 @@ The test repos `skytender-p1test` (~105 MiB each) were deleted with `rclone purg
 |---|---|---|
 | `sqlx` | `rusqlite` (bundled) in the agent | synchronous access is sufficient, no compile-time queries needed; the server stays with `sqlx` |
 | IOKit/logind notifications for sleep/wake | clock-jump detection | no FFI, same on both platforms. **Drawback:** no hook *before* sleep – restic is frozen and either continues after wake-up or fails on the connection (→ retry) |
-| IOPMAssertion via FFI | `caffeinate -s -w <pid>` | same assertion, without FFI |
+| IOPMAssertion via FFI | `caffeinate -i -s -w <pid>` | same assertions, without FFI |
 | Keychain (macOS) for secrets | password files 0600 owned by root | Keychain is awkward in a root daemon; distribution by the server and the emergency kit follow in phases 2/4 |
 | `rclone.connections=8` in the invocation example | default **16** | phase 0 measurement |
 

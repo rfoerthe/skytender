@@ -54,7 +54,7 @@ is down or the laptop is on the road.
 - Two kinds of schedules:
   - **Cron** in local time. Missed runs are caught up **once** after power-on, not several times.
   - **Opportunistic** ("at least every 24 h, between 08:00 and 23:00") for laptops.
-- Laptop conditions: AC power only, minimum battery level, delay after wake. While a backup runs on AC power, the agent keeps the Mac awake.
+- Laptop conditions: AC power only, minimum battery level, delay after wake. While a job runs, the agent keeps the Mac awake; on battery it still sleeps when the lid is closed.
 - Bandwidth rules per Plan and time of day, one restic run per repo, failed runs are retried.
 - A running backup can be stopped (web UI or `skytender agent cancel`). The agent then removes the data that backup had uploaded from the Target, so nothing is left behind; a stopped run is not retried, the Plan waits for its next regular run.
 - restic reaches rclone through a private Unix socket (`rclone serve restic`), which is several times faster than a pipe for some cloud backends (filen).

@@ -215,7 +215,6 @@ async fn run_backup(spec: &JobSpec, store: &Store, progress: SharedProgress, sto
         tags,
         limit_upload_kib: bw.and_then(|r| r.upload_kib),
         limit_download_kib: bw.and_then(|r| r.download_kib),
-        keep_awake: true,
     };
 
     // 4. Backup; on "repo missing" create it once, on "locked" unlock it once.
@@ -273,7 +272,7 @@ async fn remove_partial_upload(
     tracing::info!(task = %spec.key, repo = %repo.repository, "Backup cancelled – removing the data it uploaded");
     let args: Vec<String> = ["prune", "--max-unused", "unlimited"].iter().map(|s| s.to_string()).collect();
     const LATER: &str = "the target's next prune removes it";
-    let run = match run_unlocking(spec, repo, &args, true, |_| {}, shutdown).await {
+    let run = match run_unlocking(spec, repo, &args, |_| {}, shutdown).await {
         Ok(run) => run,
         Err(e) => {
             return (
@@ -309,7 +308,6 @@ async fn run_unlocking<F>(
     spec: &JobSpec,
     repo: &Repo,
     args: &[String],
-    keep_awake: bool,
     mut on_json: F,
     cancel: watch::Receiver<bool>,
 ) -> anyhow::Result<restic::JsonRun>
@@ -318,7 +316,7 @@ where
 {
     let mut unlocked = false;
     loop {
-        let run = spec.tools.run_json(repo, args, keep_awake, &mut on_json, cancel.clone()).await?;
+        let run = spec.tools.run_json(repo, args, &mut on_json, cancel.clone()).await?;
         if run.exit_code == Some(exit::LOCKED) && !unlocked && !run.cancelled {
             tracing::warn!(repo = %repo.repository, "Repo locked – removing stale locks");
             spec.tools.unlock(repo).await?;
@@ -386,7 +384,7 @@ async fn prune_settled(
 ) -> anyhow::Result<Option<restic::JsonRun>> {
     let mut attempt = 0;
     loop {
-        let run = run_unlocking(spec, repo, &["prune".to_string()], false, |_| {}, cancel.clone()).await?;
+        let run = run_unlocking(spec, repo, &["prune".to_string()], |_| {}, cancel.clone()).await?;
         if attempt == STALE_LISTING_RETRIES || run.cancelled || !stale_snapshot_listing(&run) {
             return Ok(Some(run));
         }
@@ -436,7 +434,6 @@ async fn run_prune(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
             spec,
             &repo,
             &args,
-            false,
             |v| {
                 if let Some(groups) = v.as_array() {
                     n += groups
@@ -508,7 +505,7 @@ async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Re
             listed = serde_json::from_value(v.clone()).context("restic snapshots: unreadable output");
         }
     };
-    let run = run_unlocking(spec, &repo, &args, false, on_list, cancel.clone()).await?;
+    let run = run_unlocking(spec, &repo, &args, on_list, cancel.clone()).await?;
     if run.exit_code == Some(exit::REPO_MISSING) {
         let mut rec = spec.record(JobStatus::Success, None);
         rec.detail = Some("nothing to delete – the repo does not exist".into());
@@ -524,7 +521,7 @@ async fn run_delete(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Re
     for chunk in ids.chunks(FORGET_CHUNK) {
         let mut args = vec!["forget".to_string()];
         args.extend_from_slice(chunk);
-        let run = run_unlocking(spec, &repo, &args, false, |_| {}, cancel.clone()).await?;
+        let run = run_unlocking(spec, &repo, &args, |_| {}, cancel.clone()).await?;
         if outcome(&run).0 != JobStatus::Success {
             return Ok(failed(&run, "forget", removed));
         }
@@ -554,7 +551,7 @@ async fn run_check(spec: &JobSpec, cancel: watch::Receiver<bool>) -> anyhow::Res
     if spec.kind == JobKind::Verify {
         args.push(format!("--read-data-subset={subset}"));
     }
-    let run = run_unlocking(spec, &repo, &args, spec.kind == JobKind::Verify, |_| {}, cancel).await?;
+    let run = run_unlocking(spec, &repo, &args, |_| {}, cancel).await?;
     if run.exit_code == Some(exit::REPO_MISSING) {
         let mut rec = spec.record(JobStatus::Success, None);
         rec.detail = Some("skipped – repo does not exist yet".into());
@@ -645,7 +642,6 @@ async fn run_restore(
         spec,
         &repo,
         &args,
-        true,
         |v| {
             if v.get("message_type").and_then(|m| m.as_str()) == Some("status") {
                 *progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(Progress {
