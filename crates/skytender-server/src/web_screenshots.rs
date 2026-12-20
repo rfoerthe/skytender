@@ -101,6 +101,7 @@ fn job(
         } else {
             format!("/nodes/n1/targets/pcloud/snapshots/{snap}?path=/")
         },
+        snapshot_deleted: false,
         plan_key: plan.into(),
         error: err.into(),
         detail: detail.into(),
@@ -438,6 +439,7 @@ fn render_screenshot_pages() {
                 e("notes.md", false, "12.4 KiB", "2026-11-30 22:17"),
             ],
             err: String::new(),
+            gone: false,
             restore_dir: "/var/tmp/skytender-restore".into(),
             modes: vec![
                 ("never", "never overwrite (recommended)"),

@@ -815,7 +815,10 @@ impl Tools {
         if !path.starts_with('/') {
             bail!("path must be absolute");
         }
-        let text = self.query_json(repo, &["--no-lock", "ls", snapshot, path]).await?;
+        // Given a full ID, restic tries to load a deleted snapshot for half a minute; a prefix it
+        // looks up in the list of snapshots first. 16 digits are still unique.
+        let id = snapshot.get(..16).unwrap_or(snapshot);
+        let text = self.query_json(repo, &["--no-lock", "ls", id, path]).await?;
         Ok(parse_ls(&text, path))
     }
 }
@@ -1528,6 +1531,12 @@ mod tests {
         let run = tools.run_json(&repo, &["check".to_string()], |_| {}, rx.clone()).await.unwrap();
         assert_eq!(run.exit_code, Some(exit::OK), "{}", run.error_text());
         assert_eq!(sockets_in(&socks), 0, "every call removes its socket");
+
+        // a full ID browses its snapshot; a deleted one fails right away, without retries
+        let id = tools.snapshots(&repo).await.unwrap().remove(0).id;
+        assert!(!tools.ls(&repo, &id, "/").await.unwrap().is_empty());
+        let err = tools.ls(&repo, &"0123456789abcdef".repeat(4), "/").await.unwrap_err().to_string();
+        assert!(err.contains("no matching ID found") && !err.contains("retrying"), "{err}");
 
         // cancel: restic stops, and so does its rclone server
         let big = d.path().join("big");

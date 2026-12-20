@@ -528,6 +528,11 @@ impl Daemon {
                         d.target.name
                     ));
                 }
+                if rec.status == JobStatus::Success
+                    && let Err(e) = self.store.reset_plan_state(&d.plan, d.requested_at)
+                {
+                    tracing::error!(plan = %d.plan, "resetting the plan state: {e:#}");
+                }
                 let r = self.store.remove_deletion(*id);
                 self.deletions.remove(i);
                 r
