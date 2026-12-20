@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-20
+
+### Summary
+Running jobs show more: backups their current and average upload speed, and deleting,
+pruning and cancelling the current step with its own progress. Deleting a plan with its
+backups can also remove snapshots left over from plans that no longer exist. The Mac stays
+awake during all jobs, on battery too as long as the lid is open. Fixed: a plan created
+again after its backups were deleted starts from scratch, and deleted snapshots are no
+longer linked. Server and agent both changed. Coming from 1.2.0 they can be updated in any
+order; coming from 1.1.x or older, update the server (and a standby) first, as for 1.2.0.
+Agents of 1.2.0 keep working with a 1.3.0 server, but the speed, the steps, staying awake
+on battery and the fresh start of a plan need a 1.3.0 agent.
+
 ### Added
 - **Snapshots left over from plans that no longer exist:** when deleting a plan with its backups,
   the dialog now finds snapshots in the repository whose plan was deleted or renamed earlier, and
@@ -441,7 +454,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/rfoerthe/skytender/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rfoerthe/skytender/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rfoerthe/skytender/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/rfoerthe/skytender/compare/v1.0.0...v1.0.1
