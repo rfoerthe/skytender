@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
+### Summary
+Deleting a plan can now delete its backups too. The dialog first shows what would go: the
+repository, the number of snapshots and their period, and the space that becomes free. The
+admin password confirms it; snapshots of other plans in the same repository are kept.
+Server and agent both changed: update the server (and a standby) first, since an older
+server can't read the new “Delete backups” job. Agents of 1.1.x keep working with a 1.2.0
+server, but deleting backups needs a 1.2.0 agent.
+
 ### Added
 - **Delete a plan together with its backups:** “Delete” in the plans table now opens a dialog
   that asks whether to keep the plan's backups (as before) or delete them too. For the
@@ -399,7 +409,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/rfoerthe/skytender/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rfoerthe/skytender/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/rfoerthe/skytender/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/rfoerthe/skytender/compare/v0.9.0...v1.0.0
