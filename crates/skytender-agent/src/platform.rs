@@ -77,20 +77,22 @@ pub fn linux_power(root: &std::path::Path) -> Option<PowerInfo> {
     Some(PowerInfo { on_ac, battery_percent: battery })
 }
 
-/// Keeps the machine awake while process `pid` is running – macOS: `caffeinate -s -w`
-/// (a power assertion against sleep; according to Apple it only works on AC power, so on
-/// battery the laptop may still sleep and the run resumes later).
+/// Keeps the machine awake while process `pid` is running – macOS: `caffeinate -i -s -w`.
+/// `-i` prevents idle sleep, on battery too; `-s` prevents system sleep, but according to
+/// Apple only on AC power. On battery the laptop therefore still sleeps when the lid is closed
+/// or when it was only in a dark wake; the run then continues or is retried after wake-up.
 /// The returned child process is killed on drop.
 pub fn keep_awake(pid: u32) -> Option<tokio::process::Child> {
     #[cfg(target_os = "macos")]
     {
         tokio::process::Command::new("/usr/bin/caffeinate")
-            .args(["-s", "-w", &pid.to_string()])
+            .args(["-i", "-s", "-w", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
             .spawn()
+            .inspect_err(|e| tracing::warn!("caffeinate not started, the Mac may sleep during this job: {e}"))
             .ok()
     }
     #[cfg(not(target_os = "macos"))]

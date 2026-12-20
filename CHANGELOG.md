@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **The Mac stays awake during more jobs:** the agent now also prevents idle sleep on battery
+  (`caffeinate -i`, in addition to `-s`, which only works on AC power), and does so for prune,
+  check and deleting backups too, not only for backup, verify and restore. On battery the Mac
+  still sleeps when the lid is closed, or when the job started while it was only briefly awake
+  in the background; the condition “AC power only” avoids that. If `caffeinate` can't be
+  started, the agent log now says so.
+
 ## [1.2.0] - 2026-12-20
 
 ### Summary
