@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use skytender_proto::api::{ManagedConfig, ManagedSettings};
-use skytender_proto::config::{AgentConfig, Conditions, PACK_SIZES_MIB, Plan, Schedule, Target};
+use skytender_proto::config::{AgentConfig, Conditions, PACK_SIZES_MIB, Plan, READ_CONCURRENCY, Schedule, Target};
 use skytender_proto::status::JobKind;
 
 use crate::schedule::{CompiledSchedule, RetryPolicy};
@@ -474,6 +474,7 @@ impl Loaded {
             rclone_config: self.rclone_config.clone(),
             cache_dir: self.cache_dir(),
             rclone_transport: self.cfg.agent.rclone_transport,
+            read_concurrency: self.cfg.agent.read_concurrency,
             socket_dir: Some(self.tmp_dir()),
         }
     }
@@ -507,6 +508,13 @@ pub fn validate(cfg: &AgentConfig) -> Result<HashMap<String, CompiledSchedule>> 
     }
     if cfg.agent.max_parallel_jobs == 0 {
         errors.push("agent.max_parallel_jobs must be ≥ 1".to_string());
+    }
+    if !READ_CONCURRENCY.contains(&cfg.agent.read_concurrency) {
+        errors.push(format!(
+            "agent.read_concurrency must be {} to {}",
+            READ_CONCURRENCY.start(),
+            READ_CONCURRENCY.end()
+        ));
     }
     let dup = |kind: &str, names: Vec<&str>, errors: &mut Vec<String>| {
         let mut seen = HashSet::new();
@@ -636,6 +644,7 @@ node_name = "{node_name}"
 # secrets_dir = "/etc/skytender/secrets"    # repo passwords (generated when needed)
 # rclone_config = "/etc/skytender/rclone.conf"  # an rclone.conf distributed by the server takes precedence
 # rclone_transport = "socket"               # "stdio": let restic start rclone itself (slower for e.g. filen)
+# read_concurrency = 4                      # files restic reads at once in a backup (1-64); 1 or 2 may suit hard disks
 max_parallel_jobs = 1
 retry_delay = "30m"
 max_retries = 3
@@ -703,6 +712,25 @@ mod tests {
                 assert!(e.to_string().contains("pack_size_mib must be 4 to 128"), "{e}");
             }
         }
+    }
+
+    #[test]
+    fn read_concurrency_is_checked_and_stays_local() {
+        let base: AgentConfig = toml::from_str(&template("id", "n")).unwrap();
+        assert_eq!(base.agent.read_concurrency, 4);
+        for (n, ok) in [(0, false), (1, true), (64, true), (65, false)] {
+            let mut cfg = base.clone();
+            cfg.agent.read_concurrency = n;
+            let r = validate(&cfg);
+            assert_eq!(r.is_ok(), ok, "{n}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains("agent.read_concurrency must be 1 to 64"), "{e}");
+            }
+        }
+        // a config from the server doesn't touch the node's own value
+        let mut own = base.clone();
+        own.agent.read_concurrency = 8;
+        assert_eq!(overlay(own, &ManagedConfig::default()).agent.read_concurrency, 8);
     }
 
     #[test]
