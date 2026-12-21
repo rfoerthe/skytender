@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Read concurrency per node:** `read_concurrency` under `[agent]` in agent.toml sets how many files
+  restic reads at once during a backup (`--read-concurrency`, 1–64). It stays on the node, also when
+  a server manages the rest of its configuration. If the source is on a hard disk, 1 or 2 may be
+  the better choice.
+
+### Changed
+- **Backups read 4 files at once instead of 2** (restic's default). With many small files on an SSD
+  this was about a quarter faster in a test (`/usr/include` to a local target, 45 → 57 MB/s); large
+  files were about as fast as before.
+
 ## [1.4.0] - 2026-12-21
 
 ### Summary

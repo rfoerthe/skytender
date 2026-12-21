@@ -96,6 +96,9 @@ pub struct AgentSettings {
     /// How restic reaches rclone: `socket` (default) or `stdio` (restic's own rclone backend).
     #[serde(default)]
     pub rclone_transport: RcloneTransport,
+    /// restic's `--read-concurrency` for backups: how many source files it reads at once (1–64).
+    #[serde(default = "default_read_concurrency")]
+    pub read_concurrency: u32,
 }
 
 /// How restic talks to rclone.
@@ -126,6 +129,7 @@ impl Default for AgentSettings {
             mdns: true,
             restore_dir: None,
             rclone_transport: RcloneTransport::default(),
+            read_concurrency: default_read_concurrency(),
         }
     }
 }
@@ -138,6 +142,14 @@ fn default_retry_delay() -> Duration {
 }
 fn default_max_retries() -> u32 {
     3
+}
+
+/// The values accepted for `read_concurrency`.
+pub const READ_CONCURRENCY: std::ops::RangeInclusive<u32> = 1..=64;
+
+/// restic's own default is 2; 4 reads many small files faster from an SSD.
+pub fn default_read_concurrency() -> u32 {
+    4
 }
 
 /// A backup target. A node's repo lives at `rclone:<remote>:<base_path>/<node_id>`.
@@ -431,6 +443,7 @@ retention = { daily = 3, weekly = 2, monthly = 1, yearly = 0 }
         assert_eq!(c.agent.max_parallel_jobs, 2);
         assert_eq!(c.agent.retry_delay, Duration::from_secs(600));
         assert_eq!(c.agent.max_retries, 3);
+        assert_eq!(c.agent.read_concurrency, 4);
         let p = c.target("pcloud").unwrap();
         assert_eq!(p.connections, 16);
         assert_eq!(p.repository("n1"), "rclone:pcloud:restic/n1");

@@ -887,6 +887,7 @@ remote = "r""#,
                 rclone_config: None,
                 cache_dir: "/tmp".into(),
                 rclone_transport: Default::default(),
+                read_concurrency: 4,
                 socket_dir: None,
             },
             password_file: "/nonexistent".into(),
@@ -1050,6 +1051,7 @@ remote = "r""#,
             rclone_config: None,
             cache_dir: d.path().join("cache"),
             rclone_transport: Default::default(),
+            read_concurrency: 4,
             socket_dir: Some(d.path().join("s")),
         };
         s.password_file = d.path().join("pw");
@@ -1173,6 +1175,7 @@ remote = "r""#,
             rclone_config: None,
             cache_dir: d.path().join("cache"),
             rclone_transport: Default::default(),
+            read_concurrency: 4,
             socket_dir: Some(d.path().join("s")),
         };
         s.password_file = d.path().join("pw");

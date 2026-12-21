@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use skytender_proto::config::DEFAULT_PACK_SIZE_MIB;
 pub use skytender_proto::config::RcloneTransport;
+use skytender_proto::config::{DEFAULT_PACK_SIZE_MIB, default_read_concurrency};
 use skytender_proto::status::{Progress, Transfer};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -56,6 +56,9 @@ pub struct Tools {
     pub cache_dir: PathBuf,
     #[serde(default)]
     pub rclone_transport: RcloneTransport,
+    /// `--read-concurrency` for backups.
+    #[serde(default = "default_read_concurrency")]
+    pub read_concurrency: u32,
     /// Private directory for the rclone sockets (socket transport); `None`: the stdio transport.
     #[serde(default)]
     pub socket_dir: Option<PathBuf>,
@@ -592,6 +595,7 @@ impl Tools {
             on_progress(p);
         };
         cmd.arg("backup").arg("--json").arg("--host").arg(&req.host);
+        cmd.arg("--read-concurrency").arg(self.read_concurrency.to_string());
         if req.exclude_caches {
             cmd.arg("--exclude-caches");
         }
@@ -1697,6 +1701,7 @@ mod tests {
                 rclone_config: Some(conf.clone()),
                 cache_dir: d.path().join("cache"),
                 rclone_transport: transport,
+                read_concurrency: 4,
                 socket_dir: Some(d.path().join("s")),
             };
             let repo = Repo {
@@ -1717,6 +1722,41 @@ mod tests {
             };
             tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
         }
+    }
+
+    /// The configured number reaches restic, for backups only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_concurrency_is_passed_to_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("args");
+        let restic = d.path().join("restic");
+        std::fs::write(&restic, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&restic, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = Tools {
+            restic,
+            rclone: "rclone".into(),
+            rclone_config: None,
+            cache_dir: d.path().join("cache"),
+            rclone_transport: RcloneTransport::Stdio,
+            read_concurrency: 7,
+            socket_dir: None,
+        };
+        let repo = Repo {
+            repository: "rclone:x:repo".into(),
+            password_file: d.path().join("pw"),
+            connections: 2,
+            pack_size_mib: 16,
+        };
+        tools.init(&repo).await.expect("init");
+        let (_tx, cancel) = watch::channel(false);
+        let req = BackupRequest { paths: vec!["/src".into()], host: "h".into(), ..Default::default() };
+        tools.backup(&repo, &req, |_| {}, cancel).await.unwrap();
+        let args = std::fs::read_to_string(&log).unwrap();
+        let (init, backup) = args.trim().split_once('\n').unwrap();
+        assert!(!init.contains("--read-concurrency"), "{init}");
+        assert!(backup.contains("backup --json --host h --read-concurrency 7 "), "{backup}");
     }
 
     /// With real restic and rclone (skipped when they're missing): the target's pack size
@@ -1740,6 +1780,7 @@ mod tests {
             rclone_config: Some(conf),
             cache_dir: d.path().join("cache"),
             rclone_transport: RcloneTransport::Socket,
+            read_concurrency: 4,
             socket_dir: Some(d.path().join("s")),
         };
         let small = Repo {
@@ -1797,6 +1838,7 @@ mod tests {
                 rclone_config: Some(conf.clone()),
                 cache_dir: d.path().join(format!("cache-{transport:?}")),
                 rclone_transport: transport,
+                read_concurrency: 4,
                 socket_dir: Some(d.path().join("s")),
             };
             let repo = Repo {
@@ -1899,6 +1941,7 @@ mod tests {
             rclone_config: None,
             cache_dir: d.path().join("cache"),
             rclone_transport: RcloneTransport::Socket,
+            read_concurrency: 4,
             socket_dir: Some(socks.clone()),
         };
         let stdio = Tools { rclone_transport: RcloneTransport::Stdio, ..tools.clone() };

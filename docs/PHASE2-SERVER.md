@@ -37,7 +37,7 @@ The **role check happens during the TLS handshake** (dedicated `ClientCertVerifi
 ### Configuration, rev and epoch
 
 - The server manages targets (global), sources, plans and the number of parallel jobs per node. Every change increments the node's revision; changes to a target only affect the nodes that use it.
-- The agent layers the server configuration as `managed.json` on top of the local `agent.toml`. Identity, paths, `listen` and `mdns` remain local.
+- The agent layers the server configuration as `managed.json` on top of the local `agent.toml`. Identity, paths, `listen`, `mdns`, `rclone_transport` and `read_concurrency` remain local.
 - **Fencing.** The agent remembers the highest epoch it has seen (`<state_dir>/epoch`).
   - It only accepts a higher epoch, or the same epoch with a higher revision.
   - It answers everything else with 409. The server then reports "another server is active".
