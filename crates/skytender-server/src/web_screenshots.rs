@@ -41,6 +41,7 @@ fn nv(
         id: format!("{name}-id"),
         name: name.into(),
         os: os.into(),
+        version: version().into(),
         icon: os_icon(os),
         addr: addr.into(),
         online,
@@ -132,7 +133,7 @@ fn render_screenshot_pages() {
     };
 
     // ---- Dashboard
-    let paired = vec![
+    let mut paired = vec![
         nv("nas", "linux", "192.168.1.10", true, 4, 3, 0, 3, ("up to date (rev 14)", "ok"), "oooooooooooooo", vec![]),
         nv(
             "studio-mac",
@@ -179,6 +180,7 @@ fn render_screenshot_pages() {
             vec![],
         ),
     ];
+    paired[3].version = "1.3.0".into(); // offline during the last update
     let kpis = Kpis {
         online: 3,
         paired: 4,
@@ -411,7 +413,6 @@ fn render_screenshot_pages() {
             max_parallel: 2,
             static_addr: String::new(),
             remotes: "pcloud, kdrive".into(),
-            version: "0.5.0".into(),
             body,
             events,
         }

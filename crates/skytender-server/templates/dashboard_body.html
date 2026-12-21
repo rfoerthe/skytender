@@ -53,7 +53,8 @@
           {% if n.plans_bad > 0 %}<span class="badge err">{{ n.plans_bad }} failed</span>{% endif %}
           <span class="sub">of {{ n.plans_total }}</span>{% endif %}</td>
         <td><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}"></i>{% endfor %}</span></td>
-        <td><span class="dot {{ n.sync_class }}">{{ n.sync }}</span></td>
+        <td><span class="dot {{ n.sync_class }}">{{ n.sync }}</span>
+          {% if !n.version.is_empty() %}<div class="sub">Agent {{ n.version }}</div>{% endif %}</td>
         <td>{% if n.running.is_empty() %}<span class="sub">Idle</span>{% endif %}
           {% for r in n.running %}
           <div class="run"><span class="what">{{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}

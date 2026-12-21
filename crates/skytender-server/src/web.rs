@@ -283,6 +283,8 @@ struct NodeView {
     id: String,
     name: String,
     os: String,
+    /// Version of the agent, as it last reported it (empty: not yet).
+    version: String,
     icon: &'static str,
     addr: String,
     online: bool,
@@ -446,6 +448,7 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         id: n.id.clone(),
         name: n.display_name().to_string(),
         os: n.os.clone(),
+        version: n.version.clone(),
         icon: os_icon(&n.os),
         addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
         online: online(n),
@@ -1078,7 +1081,6 @@ struct NodeTpl {
     max_parallel: usize,
     static_addr: String,
     remotes: String,
-    version: String,
     body: String,
     /// Rendered `node_events.html` (the list items of the "Events" column).
     events: String,
@@ -1506,7 +1508,6 @@ async fn node_page(
         max_parallel: n.max_parallel_jobs,
         static_addr: n.static_addr.clone().unwrap_or_default(),
         remotes: n.status.as_ref().map(|s| s.remotes.join(", ")).unwrap_or_default(),
-        version: n.version.clone(),
         body: node_body(&st, &n, &runs)?,
         events: node_events(&st, &n, &EventsQuery::default())?,
     })
@@ -3121,6 +3122,44 @@ mod tests {
         assert!(restore_destination("custom", "").is_err());
         assert!(restore_destination("custom", "relative/path").is_err());
         assert!(restore_destination("default", "relative/path").is_err());
+    }
+
+    #[test]
+    fn dashboard_shows_each_nodes_agent_version() {
+        let node = |name: &str, version: &str| NodeView {
+            id: name.into(),
+            name: name.into(),
+            os: "linux".into(),
+            version: version.into(),
+            icon: "server",
+            addr: String::new(),
+            online: true,
+            last_contact: When::default(),
+            error: String::new(),
+            sync: String::new(),
+            sync_class: "ok",
+            plans_ok: 0,
+            plans_bad: 0,
+            plans_total: 0,
+            running: vec![],
+            history: vec![],
+        };
+        let html = DashboardBody {
+            kpis: Kpis::default(),
+            alerts: vec![],
+            paired: vec![node("a", "1.4.0"), node("b", "1.3.0"), node("c", "")],
+            pending: vec![],
+            foreign: vec![],
+        }
+        .render()
+        .unwrap();
+        let row = |name: &str| {
+            let from = html.find(&format!(r#"href="/nodes/{name}""#)).unwrap();
+            html[from..].split("</tr>").next().unwrap().to_string()
+        };
+        assert!(row("a").contains(r#"<div class="sub">Agent 1.4.0</div>"#), "{html}");
+        assert!(row("b").contains(r#"<div class="sub">Agent 1.3.0</div>"#), "{html}");
+        assert!(!row("c").contains("Agent"), "{html}");
     }
 
     fn node(id: &str) -> SimpleNode {
