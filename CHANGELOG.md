@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
+### Summary
+Backups now read four source files at once instead of two, which speeds up many small files on
+an SSD; the number can be set per node. Only the agent changed. Server and agents can be updated
+in any order. Add `read_concurrency` to a node's agent.toml only after updating its agent: older
+agents reject a file with this setting.
+
 ### Added
 - **Read concurrency per node:** `read_concurrency` under `[agent]` in agent.toml sets how many files
   restic reads at once during a backup (`--read-concurrency`, 1–64). It stays on the node, also when
@@ -505,7 +513,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/rfoerthe/skytender/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/rfoerthe/skytender/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rfoerthe/skytender/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rfoerthe/skytender/compare/v1.1.0...v1.2.0
