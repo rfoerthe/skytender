@@ -15,7 +15,8 @@ use serde::Deserialize;
 use skytender_agent::config::validate;
 use skytender_proto::api::{OVERWRITE_MODES, Reclaimable, RestoreRequest, SnapshotInfo};
 use skytender_proto::config::{
-    AgentConfig, BandwidthRule, Conditions, Maintenance, Plan, Retention, Schedule, Source, Target,
+    AgentConfig, BandwidthRule, Conditions, DEFAULT_PACK_SIZE_MIB, Maintenance, PACK_SIZES_MIB, Plan, Retention,
+    Schedule, Source, Target, default_pack_size,
 };
 use skytender_proto::event::{Event, EventKind};
 use skytender_proto::status::{JobKind, JobRecord, JobStatus};
@@ -2258,6 +2259,8 @@ struct TargetForm {
     remote: String,
     base_path: String,
     connections: u32,
+    #[serde(default = "default_pack_size")]
+    pack_size_mib: u32,
     #[serde(default)]
     prune: String,
     #[serde(default)]
@@ -2276,6 +2279,7 @@ impl TargetForm {
             remote: t.remote.clone(),
             base_path: t.base_path.clone(),
             connections: t.connections,
+            pack_size_mib: t.pack_size_mib,
             prune: m.prune.clone().unwrap_or_default(),
             check: m.check.clone().unwrap_or_default(),
             verify: m.verify.clone().unwrap_or_default(),
@@ -2516,6 +2520,7 @@ async fn target_new(AxState(st): AxState<State>) -> WebResult {
         remote: String::new(),
         base_path: "restic".into(),
         connections: 16,
+        pack_size_mib: default_pack_size(),
         password_file: None,
         maintenance: Maintenance::default(),
     });
@@ -2543,6 +2548,7 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         remote: f.remote.trim().trim_end_matches(':').to_string(),
         base_path: f.base_path.trim().to_string(),
         connections: f.connections,
+        pack_size_mib: f.pack_size_mib,
         password_file: None,
         maintenance: Maintenance {
             prune: opt(&f.prune),
@@ -2579,6 +2585,8 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         ))
     } else if t.connections == 0 || t.connections > 64 {
         Some("Connections: 1 to 64".to_string())
+    } else if !PACK_SIZES_MIB.contains(&t.pack_size_mib) {
+        Some(format!("Pack size: {} to {} MiB", PACK_SIZES_MIB.start(), PACK_SIZES_MIB.end()))
     } else if t.base_path.is_empty() {
         Some("Base path is missing".to_string())
     } else if t.remote == LOCAL_REMOTE && !t.base_path.starts_with('/') {
@@ -3172,6 +3180,19 @@ mod tests {
     }
 
     #[test]
+    fn target_form_has_the_pack_size() {
+        // a form page from before the update has no such field
+        let f: TargetForm =
+            serde_json::from_str(r#"{"name":"a","remote":"a","base_path":"r","connections":16}"#).unwrap();
+        assert_eq!(f.pack_size_mib, 16);
+        let f = TargetForm { pack_size_mib: 64, ..f };
+        let html = TargetFormTpl { nav: "targets", original: "a".into(), err: String::new(), f, remotes: vec![] }
+            .render()
+            .unwrap();
+        assert!(html.contains(r#"name="pack_size_mib" min="4" max="128" value="64""#), "{html}");
+    }
+
+    #[test]
     fn local_target_previews_its_directory() {
         let f = TargetForm {
             name: "usb".into(),
@@ -3186,6 +3207,7 @@ mod tests {
             remote: ":local".into(),
             base_path: "/".into(),
             connections: 4,
+            pack_size_mib: 16,
             password_file: None,
             maintenance: Maintenance::default(),
         };

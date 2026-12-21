@@ -16,7 +16,7 @@
   {% for (t, n, hint, maint) in targets %}
     <tr>
       <td><strong>{{ t.name }}</strong></td><td><code>{{ t.repository("<node ID>") }}</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td>
-      <td class="right">{{ t.connections }}</td>
+      <td class="right">{{ t.connections }}{% if t.pack_size_mib != crate::web::DEFAULT_PACK_SIZE_MIB %}<div class="muted">{{ t.pack_size_mib }} MiB packs</div>{% endif %}</td>
       <td class="muted">
         {%- for (label, text, tip) in maint -%}
         <div>{{ label }} {% if tip.is_empty() %}<code>{{ text }}</code>{% else %}<span class="tip" title="{{ tip }}">{{ text }}</span>{% endif %}</div>

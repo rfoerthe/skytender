@@ -81,6 +81,7 @@ impl JobSpec {
             repository: self.target.repository(&self.node_id),
             password_file: self.password_file.clone(),
             connections: self.target.connections,
+            pack_size_mib: self.target.pack_size_mib,
         }
     }
 

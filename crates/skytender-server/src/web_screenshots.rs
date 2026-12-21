@@ -533,6 +533,7 @@ fn render_screenshot_pages() {
         remote: "pcloud".into(),
         base_path: "restic".into(),
         connections: 16,
+        pack_size_mib: 16,
         prune: "0 5 * * 0".into(),
         check: "0 6 * * 3".into(),
         verify: "0 7 1 * *".into(),

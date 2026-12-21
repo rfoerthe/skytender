@@ -200,8 +200,12 @@ async fn push(st: &State, conn: &mut Conn, node: &NodeRow) -> Result<()> {
                 tracing::info!(node = %node.id, rev = next, "revision bumped and pushed");
                 return Ok(());
             }
-            if status == StatusCode::UNPROCESSABLE_ENTITY {
-                let msg: String = serde_json::from_str::<Message>(&body).map(|m| m.message).unwrap_or(body);
+            // 400: the agent can't read the config, e.g. an older one that doesn't know a field
+            if matches!(status, StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST) {
+                let mut msg: String = serde_json::from_str::<Message>(&body).map(|m| m.message).unwrap_or(body);
+                if msg.contains("unknown field") {
+                    msg.push_str(" – the agent is too old for this setting, update Skytender on the node");
+                }
                 crate::alerts::raise(
                     st,
                     &format!("config:{}", node.id),

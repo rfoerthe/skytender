@@ -563,7 +563,13 @@ async fn check(path: &std::path::Path) -> Result<()> {
     for t in &cfg.cfg.targets {
         let pw = cfg.password_file(t);
         let pw_state = if pw.exists() { "exists" } else { "created on first run" };
-        println!("  {:<12} {}  ({} connections)", t.name, t.repository(&cfg.cfg.node_id), t.connections);
+        println!(
+            "  {:<12} {}  ({} connections, {} MiB packs)",
+            t.name,
+            t.repository(&cfg.cfg.node_id),
+            t.connections,
+            t.pack_size_mib
+        );
         println!("  {:<12} Password: {} ({pw_state})", "", pw.display());
     }
     println!("\nPlans:");

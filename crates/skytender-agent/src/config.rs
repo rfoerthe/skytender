@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use skytender_proto::api::{ManagedConfig, ManagedSettings};
-use skytender_proto::config::{AgentConfig, Conditions, Plan, Schedule, Target};
+use skytender_proto::config::{AgentConfig, Conditions, PACK_SIZES_MIB, Plan, Schedule, Target};
 use skytender_proto::status::JobKind;
 
 use crate::schedule::{CompiledSchedule, RetryPolicy};
@@ -483,6 +483,7 @@ impl Loaded {
             repository: t.repository(&self.cfg.node_id),
             password_file: self.password_file(t),
             connections: t.connections,
+            pack_size_mib: t.pack_size_mib,
         }
     }
 
@@ -528,6 +529,14 @@ pub fn validate(cfg: &AgentConfig) -> Result<HashMap<String, CompiledSchedule>> 
         }
         if t.connections == 0 {
             errors.push(format!("target '{}': connections must be ≥ 1", t.name));
+        }
+        if !PACK_SIZES_MIB.contains(&t.pack_size_mib) {
+            errors.push(format!(
+                "target '{}': pack_size_mib must be {} to {}",
+                t.name,
+                PACK_SIZES_MIB.start(),
+                PACK_SIZES_MIB.end()
+            ));
         }
         let m = &t.maintenance;
         for (what, cron) in [("prune", &m.prune), ("check", &m.check), ("verify", &m.verify)] {
@@ -637,6 +646,7 @@ max_retries = 3
 # remote = "pcloud"
 # base_path = "restic"
 # connections = 16
+# pack_size_mib = 16        # 64 for repos from about 500 GB: a quarter of the files
 #
 # [[target]]
 # name = "internxt"
@@ -679,6 +689,20 @@ mod tests {
         let cfg: AgentConfig = toml::from_str(&template("abc", "laptop")).unwrap();
         assert_eq!(cfg.node_name, "laptop");
         validate(&cfg).unwrap();
+    }
+
+    #[test]
+    fn pack_size_is_checked() {
+        let base: AgentConfig = toml::from_str(&template("id", "n")).unwrap();
+        for (size, ok) in [(3, false), (4, true), (64, true), (128, true), (129, false)] {
+            let t = format!(r#"{{"name":"p","remote":"p","pack_size_mib":{size}}}"#);
+            let cfg = AgentConfig { targets: vec![serde_json::from_str(&t).unwrap()], ..base.clone() };
+            let r = validate(&cfg);
+            assert_eq!(r.is_ok(), ok, "{size}");
+            if let Err(e) = r {
+                assert!(e.to_string().contains("pack_size_mib must be 4 to 128"), "{e}");
+            }
+        }
     }
 
     #[test]

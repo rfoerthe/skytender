@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Pack size per target:** a target now has a “Pack size (MiB)” (4–128, default 16 as before),
+  passed to restic as `--pack-size` for backups and prune. In agent.toml it is `pack_size_mib`
+  under `[[target]]`. For repos from about 500 GB, 64 leaves only about a quarter of the files on
+  the target; in a test against pCloud backups got no more than a few percent faster (16
+  connections: 416 → 431 Mbit/s). It needs more temporary space on the node: pack size ×
+  (connections + 1). Existing files keep their size. A value other than 16 needs the new version
+  on the agents using the target and on a standby: older agents reject the config and keep their
+  previous one. Without such a value nothing changes for them.
+
+### Changed
+- **Alert when an agent can't read its config:** if an agent is too old for a setting, the server
+  now raises the “Config rejected” alert and says to update the node. Until now that was only in
+  the server's log.
+
 ## [1.3.0] - 2026-12-20
 
 ### Summary
