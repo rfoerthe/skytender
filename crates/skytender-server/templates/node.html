@@ -5,7 +5,7 @@
 <div class="ph"><div>
   <h1><span class="node"><span class="os"><svg class="i"><use href="#i-{{ node.icon }}"/></svg></span>{{ node.name }}</span>
     {% if node.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}</h1>
-  <p class="muted">{{ node.os }} · Agent {{ version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
+  <p class="muted">{{ node.os }} · Agent {{ node.version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
 </div>
 {% if paired %}<form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary"><svg class="i"><use href="#i-refresh"/></svg>Poll status now</button></form>{% endif %}
 </div>

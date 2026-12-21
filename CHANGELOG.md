@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
+### Summary
+The restic pack size can be set per target: for large repos, 64 MiB instead of 16 leaves about
+a quarter of the files on the target. If an agent is too old for a setting, the server now
+raises an alert. The dashboard shows each node's agent version. Server and agent both changed.
+They can be updated in any order as long as every target keeps the default of 16; before
+changing it, update the server, a standby and all agents using the target. Agents of 1.3.0 keep working with a 1.4.0 server.
+
 ### Added
 - **Pack size per target:** a target now has a “Pack size (MiB)” (4–128, default 16 as before),
   passed to restic as `--pack-size` for backups and prune. In agent.toml it is `pack_size_mib`
@@ -15,6 +24,10 @@ All notable changes to this project are documented here. The format is based on
   (connections + 1). Existing files keep their size. A value other than 16 needs the new version
   on the agents using the target and on a standby: older agents reject the config and keep their
   previous one. Without such a value nothing changes for them.
+
+- **Agent version on the dashboard:** the node list shows the version each node runs, below the
+  state of its configuration. Until now it was only on the node's own page. An offline node shows
+  the version it last reported.
 
 ### Changed
 - **Alert when an agent can't read its config:** if an agent is too old for a setting, the server
@@ -469,7 +482,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/rfoerthe/skytender/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rfoerthe/skytender/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/rfoerthe/skytender/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/rfoerthe/skytender/compare/v1.0.1...v1.1.0
