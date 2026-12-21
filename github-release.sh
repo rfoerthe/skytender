@@ -2,7 +2,7 @@
 # ---------------------------------------------------------------------------
 # skytender – publishes the packages in dist/ as a GitHub release.
 #
-# Finds the packages in dist/ that have a .sha256 file next to them (macOS .pkg,
+# Finds the packages in dist/ that have a .sha256 file next to them (macOS .dmg and .pkg,
 # Arch .pkg.tar.zst, Debian .deb), groups them by version and lets you pick a
 # version and then its packages. Verifies checksums, plus signature and
 # notarization for the macOS package and the package metadata for Arch and
@@ -74,8 +74,8 @@ P_FILE=(); P_VER=(); P_REV=(); P_PLAT=(); P_ARCH=(); P_DESC=()
 SKIPPED=()
 describe() {
     case "$1/$2" in
-        macos/universal) echo "macOS (Universal: Apple Silicon and Intel)" ;;
-        macos/uninstall) echo "macOS uninstaller (agent, server or both)" ;;
+        macos/app)       echo "macOS installer app (install, update, remove; Universal)" ;;
+        macos/universal) echo "macOS package for Terminal (Universal)" ;;
         arch/x86_64)     echo "Arch Linux/EndeavourOS (x86_64)" ;;
         arch/aarch64)    echo "Arch Linux ARM (aarch64)" ;;
         debian/amd64)    echo "Debian/Ubuntu (x86_64, static binary)" ;;
@@ -87,8 +87,10 @@ for f in $DIST/${NAME}[-_]*(N.om); do
     n="${f:t}"
     [[ "$n" == *.sha256 ]] && continue
     ver="" rev="" plat="" arch=""
-    if [[ "$n" =~ "^$NAME-uninstall-(.+)\.pkg$" ]]; then
-        ver="$match[1]" plat=macos arch=uninstall
+    if [[ "$n" =~ "^$NAME-installer-(.+)\.dmg$" ]]; then
+        ver="$match[1]" plat=macos arch=app
+    elif [[ "$n" =~ "^$NAME-uninstall-(.+)\.pkg$" ]]; then
+        continue   # separate uninstaller, only up to 1.3.0
     elif [[ "$n" =~ "^$NAME-(.+)\.pkg$" ]]; then
         ver="$match[1]" plat=macos arch=universal
     elif [[ "$n" =~ "^$NAME-(.+)-([0-9][0-9.]*)-(x86_64|aarch64)\.pkg\.tar\.zst$" ]]; then
@@ -201,7 +203,27 @@ check_sha() {   # $1 package
     [[ "$sha" =~ ^[0-9a-f]{64}$ && "${line##* }" == "$n" ]] || die "$n.sha256 doesn't contain a SHA-256 for $n."
     ( cd "${f:h}" && shasum -a 256 -c "$n.sha256" >/dev/null ) || die "$n doesn't match $n.sha256."
 }
-check_macos() {   # $1 package, $2 universal (installer) or uninstall
+check_app() {   # $1 disk image with the installer app
+    local f="$1" n="${1:t}" mnt="$WORK/mnt" app spctl err=""
+    xcrun stapler validate "$f" >/dev/null 2>&1 \
+        || die "$n has no stapled notarization ticket. Build it with build-pkg.sh and a notary profile."
+    spctl="$(spctl -a -vv -t open --context context:primary-signature "$f" 2>&1 || true)"
+    [[ "$spctl" == *"source=Notarized Developer ID"* ]] || die "Gatekeeper rejects $n: $spctl"
+    mkdir -p "$mnt"
+    hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mnt" "$f" || die "Can't open $n."
+    app="$mnt/Skytender Installer.app"
+    # Collect the first problem, so the image is always detached before the script ends
+    if ! codesign --verify --strict --deep "$app" 2>/dev/null; then
+        err="The app in $n doesn't have a valid signature."
+    elif [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" != "$VERSION" ]]; then
+        err="The app in $n doesn't have version $VERSION."
+    elif ! cmp -s "$app/Contents/Resources/skytender.pkg" "$DIST/$NAME-$VERSION.pkg"; then
+        err="The app in $n carries a different package than $NAME-$VERSION.pkg; run build-pkg.sh again."
+    fi
+    hdiutil detach -quiet "$mnt" || true
+    [[ -z "$err" ]] || die "$err"
+}
+check_macos() {   # $1 package
     local f="$1" n="${1:t}" sig spctl d="$WORK/pkg" bin pv
     sig="$(pkgutil --check-signature "$f" 2>&1 || true)"
     [[ "$sig" == *"Developer ID Installer"* ]] || die "$n isn't signed with a Developer ID Installer certificate."
@@ -212,13 +234,6 @@ check_macos() {   # $1 package, $2 universal (installer) or uninstall
     MAC_SIGNER="$(sed -n 's/^origin=//p' <<< "$spctl")"
     rm -rf "$d"
     pkgutil --expand-full "$f" "$d" >/dev/null || die "Can't expand $n."
-    if [[ "$2" == uninstall ]]; then
-        # No files, only scripts: check the version and that uninstall.sh is inside
-        pv="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$d/skytender-uninstall-run.pkg/PackageInfo" | head -n1)"
-        [[ "$pv" == "$VERSION" ]] || die "$n has package version ${pv:-?}, expected $VERSION."
-        [[ -x "$d/skytender-uninstall-run.pkg/Scripts/uninstall.sh" ]] || die "$n doesn't contain uninstall.sh."
-        return
-    fi
     # Product archive: the command is in the core component package (see packaging/macos/build-pkg.sh)
     pv="$(sed -n 's/.*<pkg-info[^>]* version="\([^"]*\)".*/\1/p' "$d/skytender-core.pkg/PackageInfo" | head -n1)"
     [[ "$pv" == "$VERSION" ]] || die "$n has package version ${pv:-?}, expected $VERSION."
@@ -256,7 +271,9 @@ for i in $SEL; do
     echo "▸ Checking ${P_FILE[$i]:t} …"
     check_sha "$P_FILE[$i]"
     case "$P_PLAT[$i]" in
-        macos)  check_macos  "$P_FILE[$i]" "$P_ARCH[$i]" ;;
+        macos)
+            if [[ "$P_ARCH[$i]" == app ]]; then check_app "$P_FILE[$i]"
+            else check_macos "$P_FILE[$i]"; fi ;;
         arch)   check_arch   "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
         debian) check_debian "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
     esac
@@ -323,10 +340,10 @@ awk -v hdr="## [$VERSION]" '
         n="${P_FILE[$i]:t}"
         case "$P_PLAT[$i]" in
             macos)
-                if [[ "$P_ARCH[$i]" == uninstall ]]; then
-                    echo "| \`$n\` | $P_DESC[$i] – signed with Developer ID and notarized by Apple; double-click and choose what to remove |"
+                if [[ "$P_ARCH[$i]" == app ]]; then
+                    echo "| \`$n\` | **$P_DESC[$i]** – signed with Developer ID and notarized by Apple; open it and start Skytender Installer |"
                 else
-                    echo "| \`$n\` | $P_DESC[$i] – package and binary signed with Developer ID and notarized by Apple; double-click (choose Agent, Server or both) or \`sudo installer -pkg $n -target /\` |"
+                    echo "| \`$n\` | $P_DESC[$i] – package and binary signed with Developer ID and notarized by Apple; \`sudo installer -pkg $n -target /\`, e.g. over SSH |"
                 fi ;;
             arch)  echo "| \`$n\` | $P_DESC[$i]; \`sudo pacman -U $n\` |" ;;
             *)     echo "| \`$n\` | $P_DESC[$i]; \`sudo apt install ./$n\` |" ;;

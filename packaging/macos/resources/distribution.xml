@@ -35,15 +35,17 @@ function agentByDefault() {
         <line choice="server"/>
     </choices-outline>
     <choice id="core" title="Skytender command" enabled="false" selected="true"
-        description="The skytender command in /usr/local/bin, the documentation and the uninstaller. Always installed.">
+        description="The skytender command in /usr/local/bin, the documentation and uninstall.sh. Always installed.">
         <pkg-ref id="de.skytender.pkg"/>
     </choice>
     <choice id="agent" title="Agent" start_selected="agentByDefault()"
         description="Backs up this Mac: runs as root, is managed by the Skytender server and keeps backing up when the server is away. Pair it in the web UI afterwards.">
         <pkg-ref id="de.skytender.agent.pkg"/>
     </choice>
-    <choice id="server" title="Server" start_selected="false" enabled="!serverSetUp()"
-        description="Web UI and management for all agents. During the installation you choose: a new fleet, a standby of an existing server (you pick its fleet bundle) or taking over from the active server. Pick a Mac that stays on. Greyed out if this Mac is already a server: it is updated anyway.">
+    <!-- On a Mac that is a server: ticked and greyed out, since core updates the server anyway;
+         the server script then only notes that it is set up. -->
+    <choice id="server" title="Server" start_selected="serverSetUp()" enabled="!serverSetUp()"
+        description="Web UI and management for all agents. During the installation you choose: a new fleet, a standby of an existing server (you pick its fleet bundle) or taking over from the active server. Pick a Mac that stays on. Ticked and greyed out if this Mac is already a server: it is always updated.">
         <pkg-ref id="de.skytender.server.pkg"/>
     </choice>
     <pkg-ref id="de.skytender.pkg" version="@VERSION@" onConclusion="none">skytender-core.pkg</pkg-ref>

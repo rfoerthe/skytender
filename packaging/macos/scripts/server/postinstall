@@ -203,7 +203,7 @@ If the macOS firewall is on, allow incoming connections for skytender (ports 844
     if [ -n "$existing" ] && [ "$role" != "$ROLE_EXISTING" ]; then
         hint="
 
-This Mac still has the data of an earlier server. Choose \"Earlier server\" to start it again, or delete that data first: Skytender uninstaller with \"Remove server\" and \"Also delete configuration and data\", then install again."
+This Mac still has the data of an earlier server. Choose \"Earlier server\" to start it again, or delete that data first: in the app Skytender Installer, or in Terminal with: sudo /usr/local/share/skytender/uninstall.sh --server --purge. Then install again."
     fi
     retry "Setting up the server failed:
 

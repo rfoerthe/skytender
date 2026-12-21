@@ -190,7 +190,7 @@ On a Mac, `./build-all.sh` builds all packages at once; individually:
 |---|---|---|
 | Debian/Ubuntu | `packaging/debian/build-local.sh [amd64\|arm64]` (Linux or macOS; both if omitted) or `packaging/debian/build-lima.sh` (both, in Lima) | `dist/skytender_<ver>-1_<arch>.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` (on Arch) or `packaging/arch/build-lima.sh` (x86_64 and aarch64, in Lima) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
-| macOS | `packaging/macos/build-pkg.sh` (with a Developer ID: see [packaging/README.md](packaging/README.md)) | `dist/skytender-<ver>.pkg`, `dist/skytender-uninstall-<ver>.pkg` |
+| macOS | `packaging/macos/build-pkg.sh` (with a Developer ID: see [packaging/README.md](packaging/README.md)) | `dist/skytender-installer-<ver>.dmg` (app), `dist/skytender-<ver>.pkg` |
 
 ### Installing the agent
 
@@ -203,7 +203,9 @@ sudo installer -pkg skytender-<ver>.pkg -target /      # macOS (then grant Full 
 The package sets up the agent, starts it and shows the **pairing code**. You can get it
 again later with `sudo skytender agent pairing-code`.
 
-On a Mac you can also double-click the `.pkg`: its Installation Type page offers **Agent**
+On a Mac the easiest way is the app **Skytender Installer** (`skytender-installer-<ver>.dmg`): switch
+**Agent** and **Server** on or off, and it installs, updates or removes them. You can also
+double-click the `.pkg`: its Installation Type page offers **Agent**
 (on by default) and **Server** (off), so one Mac can be agent, server or both. With Server
 ticked, dialogs ask for a new fleet, a standby (with a fleet bundle picked in a file dialog) or
 taking over from the active server. See [Skytender on macOS](docs/ROLLOUT.md#skytender-on-macos).
@@ -234,7 +236,7 @@ standby, a staggered initial backup for large laptops, the emergency kit and upd
 |---|---|---|
 | Debian/Ubuntu | `sudo apt remove skytender` | configuration, repo passwords, server data (also with `apt purge`; to delete them: `/etc/skytender`, `/var/lib/skytender*`) |
 | Arch | `sudo pacman -R skytender` | the same |
-| macOS | double-click `skytender-uninstall-<ver>.pkg` and choose Remove agent, Remove server or both, or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server]` | configuration, repo passwords, server data, unless "Also delete configuration and data" (`--purge`) is ticked |
+| macOS | Skytender Installer: switch off Agent, Server or both; or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server]` | configuration, repo passwords, server data, unless you choose to delete it too (`--purge`) |
 
 Details for macOS: [Removing agent or server from a Mac](docs/ROLLOUT.md#removing-agent-or-server-from-a-mac).
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build all packages on the Mac: macOS (.pkg), Arch (x86_64 + aarch64, Lima VM archlinux)
-# and Debian (amd64 + arm64, directly on the Mac with build-local.sh). Each lands in dist/
-# with a .sha256. cargo clean wipes target/ first so everything is built from scratch.
+# Build all packages on the Mac: macOS (.pkg and the installer app as .dmg), Arch (x86_64 +
+# aarch64, Lima VM archlinux) and Debian (amd64 + arm64, directly on the Mac with
+# build-local.sh). Each lands in dist/ with a .sha256. cargo clean wipes target/ first so everything is built from scratch.
 #
 # Usage: ./build-all.sh [-f] [macos] [arch] [debian]   (none given: all)
 #   -f   rebuild existing packages of the same version (skipped otherwise)
@@ -40,8 +40,8 @@ run() {
 for p in "${parts[@]}"; do
     case "$p" in
         macos)
-            if [ -e "dist/skytender-$version.pkg" ] && [ -e "dist/skytender-uninstall-$version.pkg" ] && [ ${#force[@]} -eq 0 ]; then
-                echo "Skipping macOS: dist/skytender-$version.pkg and its uninstaller already exist (use -f to rebuild)"
+            if [ -e "dist/skytender-$version.pkg" ] && [ -e "dist/skytender-installer-$version.dmg" ] && [ ${#force[@]} -eq 0 ]; then
+                echo "Skipping macOS: dist/skytender-$version.pkg and the installer app already exist (use -f to rebuild)"
                 skipped+=(macOS)
             else
                 run macOS packaging/macos/build-pkg.sh

@@ -25,6 +25,12 @@ changing it, update the server, a standby and all agents using the target. Agent
   on the agents using the target and on a standby: older agents reject the config and keep their
   previous one. Without such a value nothing changes for them.
 
+- **Skytender Installer, a native macOS app:** `skytender-installer-<version>.dmg` installs, updates
+  and removes. Switch Agent and Server on or off; switching off removes that part, and with both off
+  Skytender is gone completely. Data stays unless you choose to delete it, which needs an extra
+  confirmation. Setting up a server (new fleet, standby, take over, earlier server) happens in the
+  same window. The `.pkg` remains for Terminal and remote installation.
+
 - **Agent version on the dashboard:** the node list shows the version each node runs, below the
   state of its configuration. Until now it was only on the node's own page. An offline node shows
   the version it last reported.
@@ -33,6 +39,12 @@ changing it, update the server, a standby and all agents using the target. Agent
 - **Alert when an agent can't read its config:** if an agent is too old for a setting, the server
   now raises the “Config rejected” alert and says to update the node. Until now that was only in
   the server's log.
+- **macOS installer:** on a Mac that already is a server, the greyed-out **Server** choice is now
+  ticked. Until now it was unticked and marked as skipped, although the server is always updated.
+
+### Removed
+- **macOS uninstaller package:** `skytender-uninstall-<version>.pkg` is no longer built; Skytender
+  Installer replaces it. In Terminal, `/usr/local/share/skytender/uninstall.sh` works as before.
 
 ## [1.3.0] - 2026-12-20
 
