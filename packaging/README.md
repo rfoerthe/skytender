@@ -22,7 +22,7 @@ Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packag
 | Debian, in Lima | `packaging/debian/build-lima.sh [amd64] [arm64]` – in the Lima instance `debian` (Debian 13, aarch64) | `dist/skytender_<ver>-1_{amd64,arm64}.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` on an Arch machine (makepkg, builds from the source tree, runs the tests) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
 | Arch, on the Mac | `packaging/arch/build-lima.sh [x86_64] [aarch64]` – in the Lima instance `archlinux` (Arch Linux ARM) | `dist/skytender-<ver>-1-{x86_64,aarch64}.pkg.tar.zst` |
-| macOS | `packaging/macos/build-pkg.sh` (universal arm64 + x86_64) | `dist/skytender-<ver>.pkg` and the uninstaller `dist/skytender-uninstall-<ver>.pkg` |
+| macOS | `packaging/macos/build-pkg.sh` (universal arm64 + x86_64) | `dist/skytender-<ver>.pkg` and the installer app `dist/skytender-installer-<ver>.dmg` |
 
 All scripts except `packaging/arch/build.sh` write a `.sha256` next to the package.
 
@@ -33,7 +33,7 @@ All scripts except `packaging/arch/build.sh` write a `.sha256` next to the packa
 ./github-release.sh
 ```
 
-The script lists the packages in `dist/` (with a `.sha256`) by version, lets you pick a version and packages (default: the highest revision per platform and architecture) and verifies them: checksums; for the macOS package the installer and binary signatures, notarization and `--version`; for Arch and Debian the package metadata. It then creates the tag `v<version>` (clean, pushed state; Cargo.toml and a dated CHANGELOG entry must match) and creates the release as a draft. It's only published once GitHub reports the same SHA-256 for every file. The notes come from the CHANGELOG, plus a table of packages.
+The script lists the packages in `dist/` (with a `.sha256`) by version, lets you pick a version and packages (default: the highest revision per platform and architecture) and verifies them: checksums; for the macOS package the installer and binary signatures, notarization and `--version`, for the installer app also that it carries the same package; for Arch and Debian the package metadata. It then creates the tag `v<version>` (clean, pushed state; Cargo.toml and a dated CHANGELOG entry must match) and creates the release as a draft. It's only published once GitHub reports the same SHA-256 for every file. The notes come from the CHANGELOG, plus a table of packages.
 
 ### Debian package
 
@@ -88,13 +88,14 @@ It aborts if there's a profile but no identity, and also if Apple rejects the no
 - The binary is signed with the **hardened runtime** and a timestamp, and notarized. With this stable signature macOS keeps Full Disk Access across updates.
 - **Package downloaded (e.g. from a GitHub release):** on double-click Gatekeeper checks the signature of the `.pkg`, not of the binary. If there's a "Developer ID Installer" identity in the keychain, the script signs the package with it, notarizes it and staples the ticket (`stapler`). With several identities, set `SKYTENDER_SIGN_PKG="Developer ID Installer: …"`.
 - **Without an installer certificate** the `.pkg` stays unsigned. Gatekeeper then blocks a downloaded package ("Apple could not verify …"). You can still install it with `sudo installer -pkg skytender-<ver>.pkg -target /`: the command-line `installer` doesn't run a Gatekeeper check.
-### macOS installer and uninstaller
 
-`build-pkg.sh` builds two product archives with `productbuild`, both signed and notarized like
-above. Their pages, background (the Skytender mark) and choices live in
-`packaging/macos/resources/` and `packaging/macos/uninstaller/`; after changing the mark,
-regenerate `background.tiff` with `packaging/macos/resources/render-background.sh` (headless
-Chrome).
+### macOS installer package
+
+`build-pkg.sh` builds a product archive with `productbuild`, signed and notarized like above. It is
+for Terminal and remote installation, and the [installer app](#macos-installer-app) installs with it.
+Its pages, background (the Skytender mark) and choices live in `packaging/macos/resources/`; after
+changing the mark, regenerate `background.tiff` with
+`packaging/macos/resources/render-background.sh` (headless Chrome).
 
 **`skytender-<ver>.pkg`** has three component packages, one per choice on the Installation Type
 page (scripts in `packaging/macos/scripts/{core,agent,server}/`):
@@ -103,14 +104,7 @@ page (scripts in `packaging/macos/scripts/{core,agent,server}/`):
 |---|---|---|---|
 | Skytender command | `skytender-core.pkg` (`de.skytender.pkg`): command, docs, `uninstall.sh`, server plist template | always | stop agent and server before the update; migrate a cbackup installation; start agent and server again where they are set up (`server prepare` hands earlier root-run server data to `_skytender`) |
 | Agent | `skytender-agent.pkg` (`de.skytender.agent.pkg`): agent plist | on, off when updating a Mac that only runs the server | `agent init` if there's no `agent.toml`, start, show the pairing code |
-| Server | `skytender-server.pkg` (`de.skytender.server.pkg`): no files | off, greyed out on a Mac that is a server | dialogs in the logged-in user's session (role, fleet name, fleet bundle via file dialog, passphrase, active server's address), then `skytender server setup`; the admin password is shown in a dialog and kept out of `/var/log/install.log` |
-
-**`skytender-uninstall-<ver>.pkg`** installs no files. Its choices **Remove agent** and
-**Remove server** are ticked for what is installed; **Also delete configuration and data** is
-off, is greyed out while nothing is to be removed and asks once more in a dialog before
-deleting. Each choice leaves a flag; a last component runs `uninstall.sh` (packaged with it)
-with `--agent`, `--server` and `--purge` accordingly. Once neither agent nor server is left,
-`uninstall.sh` also removes the command and the package receipts.
+| Server | `skytender-server.pkg` (`de.skytender.server.pkg`): no files | off; ticked and greyed out on a Mac that is a server | dialogs in the logged-in user's session (role, fleet name, fleet bundle via file dialog, passphrase, active server's address), then `skytender server setup`; the admin password is shown in a dialog and kept out of `/var/log/install.log` |
 
 **Command line:** `sudo installer -pkg …` uses the default choices and never shows dialogs, so
 it installs the command and the agent; set up a server afterwards with `sudo skytender server
@@ -129,12 +123,42 @@ EOF
 sudo installer -pkg skytender-<ver>.pkg -target / -applyChoiceChangesXML no-agent.xml
 ```
 
-The uninstaller's choice identifiers are `agent`, `server` and `purge`; without a choice file
-it removes whatever is installed and keeps the data. `uninstall.sh` does the same directly:
-`sudo /usr/local/share/skytender/uninstall.sh [--agent | --server] [--purge]`.
+To remove agent or server: `sudo /usr/local/share/skytender/uninstall.sh [--agent | --server] [--purge]`.
 
 To see which choices a package would use on this Mac:
 `installer -pkg skytender-<ver>.pkg -target / -showChoicesXML`.
+
+### macOS installer app
+
+`packaging/macos/build-app.sh` (called at the end of `build-pkg.sh`) builds **Skytender Installer**,
+a SwiftUI app in `packaging/macos/installer/`, and packs it into
+`dist/skytender-installer-<ver>.dmg`, signed, notarized and stapled like the packages. It installs,
+updates and removes agent and server ([use](../docs/ROLLOUT.md#the-installer-app)).
+
+| Target | Runs as | Task |
+|---|---|---|
+| `SkytenderInstaller` | user | the windows; reads the state of the Mac, reads the fleet bundle, asks for the administrator password |
+| `SetupHelper` | root | carries out the steps and reports back over a Unix socket |
+| `SetupKit` | – | state, plan (which steps lead to the choice), protocol; tested |
+
+- The app carries `skytender-<ver>.pkg` and `uninstall.sh`, and uses them: installing runs
+  `installer` with the Agent choice, removing runs `uninstall.sh`, and the server is set up with
+  `skytender server setup`. There is no second implementation of these steps.
+- The helper accepts only a fixed list of steps, no paths or commands. It copies both files to a
+  directory only root can write and compares their SHA-256 with the values compiled into it.
+- The bundle's passphrase and a new admin password go only over the socket and never into a file,
+  an argument list or the log.
+
+```bash
+swift test --package-path packaging/macos/installer --scratch-path target/macos-installer/test
+packaging/macos/build-app.sh --no-dmg       # only the app, needs dist/skytender-<ver>.pkg
+# Try it without changing anything: the helper runs without root and only logs its commands
+SKYTENDER_SETUP_SIMULATE=1 "target/macos-installer/Skytender Installer.app/Contents/MacOS/SkytenderInstaller"
+```
+
+`SKYTENDER_SETUP_STATE` (JSON with all fields of `MacState`) simulates another Mac and
+`SKYTENDER_SETUP_FAIL=<message>` a failing server setup. After changing the mark, regenerate the
+icon with `packaging/macos/installer/render-icon.swift`.
 
 ## What the packages do
 
@@ -145,7 +169,7 @@ To see which choices a package would use on this Mac:
 | Pairing code | shown in the install output; `sudo skytender agent pairing-code` | same |
 | Server | unit `skytender-server.service` as system user **`skytender`** (created by the package), off until `sudo skytender server setup` | choice "Server" (off by default) asks in dialogs and runs `server setup`; or later `sudo skytender server setup`. It creates the system user **`_skytender`** (alias `skytender`) and installs the launchd job ([details](../docs/ROLLOUT.md#server-or-standby-on-a-mac)) |
 | Upgrade | restarts running services | stops and restarts the agent and the server where they are set up (the server's plist in `/Library/LaunchDaemons` is replaced); [details](../docs/ROLLOUT.md#updates-on-a-mac) |
-| Removal | stops services; **configuration, repo passwords and data are kept** | `skytender-uninstall-<ver>.pkg` (choices: Remove agent, Remove server, Also delete configuration and data) or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server] [--purge]`; data is kept unless purged, and the command goes once neither agent nor server is left ([details](../docs/ROLLOUT.md#removing-agent-or-server-from-a-mac)) |
+| Removal | stops services; **configuration, repo passwords and data are kept** | Skytender Installer (switch off Agent, Server or both) or `sudo /usr/local/share/skytender/uninstall.sh [--agent \| --server] [--purge]`; data is kept unless purged, and the command goes once neither agent nor server is left ([details](../docs/ROLLOUT.md#removing-agent-or-server-from-a-mac)) |
 
 ### Upgrading from cbackup
 
@@ -173,7 +197,7 @@ sudo skytender server setup --name home      # Linux and macOS
 `setup` makes sure the system user exists (macOS: creates `_skytender`), creates the fleet in
 the data directory, gives the directory to that user and starts the service (systemd or launchd)
 at every boot. On a machine that is already set up it only restarts the server. On a Mac the
-installer's **Server** choice runs it for you (see [macOS installer and uninstaller](#macos-installer-and-uninstaller)).
+installer's **Server** choice runs it for you (see [macOS installer package](#macos-installer-package)).
 
 - **Web UI:** `https://<server>:8443`. The certificate comes from your own fleet CA: import `/ca.pem` as trusted or accept the warning once.
 - **Server API for a standby:** port 8444 (mTLS, fleet certificates only).

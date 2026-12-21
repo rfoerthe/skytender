@@ -14,7 +14,8 @@
 # Create the notary profile once (app-specific password from appleid.apple.com):
 #   xcrun notarytool store-credentials general-notary --apple-id <id> --team-id <TEAMID>
 #
-# Output: dist/skytender-<version>.pkg and dist/skytender-uninstall-<version>.pkg
+# Output: dist/skytender-<version>.pkg and, with build-app.sh, the installer app
+# dist/skytender-installer-<version>.dmg
 set -euo pipefail
 # Default profile; setting it empty (SKYTENDER_NOTARY_PROFILE=) turns notarization off.
 SKYTENDER_NOTARY_PROFILE=${SKYTENDER_NOTARY_PROFILE-general-notary}
@@ -25,7 +26,7 @@ for t in aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --locked -p skytender --target "$t"
 done
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-# Payload of the core component (command, docs, uninstaller, server plist template) and of the
+# Payload of the core component (command, docs, uninstall.sh, server plist template) and of the
 # "Agent" choice (its launchd job); the "Server" choice has no files, only its script.
 pkgroot="$work/root"
 agentroot="$work/agent-root"
@@ -148,24 +149,7 @@ install -m644 "$res/background.tiff" "$res/welcome.html" "$res/conclusion.html" 
 sed -e "s/@VERSION@/$version/" "$res/distribution.xml" > "$inst/distribution.xml"
 product "$inst" "$out"
 
-# Uninstaller: no files, only scripts (packaging/macos/uninstaller/). The choices "Remove agent",
-# "Remove server" and "Also delete configuration and data" each leave a flag; the last component
-# runs uninstall.sh with them (see uninstaller/distribution.xml).
-un=packaging/macos/uninstaller
-uout="dist/skytender-uninstall-$version.pkg"
-uni="$work/uninstaller"
-install -d "$uni/components" "$uni/resources"
-for part in begin agent server purge run; do
-    install -d "$uni/scripts-$part"
-    install -m755 "$un/scripts/$part" "$uni/scripts-$part/postinstall"
-done
-install -m755 packaging/macos/uninstall.sh "$uni/scripts-run/"
-for part in begin agent server purge run; do
-    pkgbuild --nopayload --scripts "$uni/scripts-$part" --identifier "de.skytender.uninstall.$part" \
-        --version "$version" "$uni/components/skytender-uninstall-$part.pkg"
-done
-install -m644 "$res/background.tiff" "$un/welcome.html" "$un/conclusion.html" "$uni/resources/"
-sed -e "s/@VERSION@/$version/" "$un/distribution.xml" > "$uni/distribution.xml"
-product "$uni" "$uout"
+# Installer app (install, update, remove) as a disk image; it carries $out
+SKYTENDER_SIGN_APP="${SKYTENDER_SIGN_APP:-}" SKYTENDER_NOTARY_PROFILE="${SKYTENDER_NOTARY_PROFILE:-}" \
+    packaging/macos/build-app.sh
 echo "$out"
-echo "$uout"

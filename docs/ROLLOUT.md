@@ -130,7 +130,7 @@ brew install restic rclone
 sudo installer -pkg skytender-<ver>.pkg -target /       # the pairing code is in the output
 ```
 
-Or double-click the `.pkg` and keep the default choice **Agent** (see [The installer](#the-installer)).
+Or double-click the `.pkg` and keep the default choice **Agent** (see [The installer](#the-installer-package)).
 
 1. Grant **Full Disk Access** to `/usr/local/bin/skytender`: System Settings → Privacy & Security → Full Disk Access → "+", then ⌘⇧G. restic inherits it (phase 0). With a Developer ID signature, the permission survives updates.
 2. **rclone:** comes with the central rclone.conf from the server (see above). Without it: `sudo rclone config`, or your own configuration as `/Library/Application Support/skytender/rclone.conf` (mode 0600). The server supplies the kDrive token; while on the road without a connection to the server, it stays valid for at most 2 hours, after which kDrive waits until the next contact.
@@ -160,19 +160,30 @@ Extrapolation from phase 0 over a wired connection: pCloud ≈ 7 h, Internxt ≈
 
 ## Skytender on macOS
 
-### The installer
+### The installer app
 
-Double-click `skytender-<ver>.pkg`. On the **Installation Type** page you choose what this Mac does:
+Open `skytender-installer-<ver>.dmg` and start **Skytender Installer** (macOS 13 or later; it needn't be copied to Applications). It shows what is on this Mac, with a switch each for **Agent** and **Server**:
+
+- **Switch on** to install. For the server it asks for the role on the next page (new fleet, standby, take over, or the earlier server whose data was kept), as described in [Server or standby on a Mac](#server-or-standby-on-a-mac).
+- **Switch off** to remove. The data stays unless you tick **Also delete its data**. Data kept from an earlier installation can be deleted the same way later.
+- **Leave as is** to update: if the app is newer than the installed version, **Continue** updates what is there.
+- **Uninstall Skytender…** switches both off. Once neither is left, the `skytender` command goes too.
+
+Before anything happens, a page lists every change; deleting data needs an extra confirmation. Then macOS asks for an administrator password. A new fleet's admin password, the web UI's address and the pairing code are shown at the end; the admin password isn't shown again. The app never replaces a newer version, and an installation of cbackup has to be updated before it can be removed.
+
+### The installer package
+
+For Terminal and remote installation; the app uses it too. You can also double-click `skytender-<ver>.pkg`. On the **Installation Type** page you choose what this Mac does:
 
 | Choice | Default | What it does |
 |---|---|---|
 | Skytender command | always | `/usr/local/bin/skytender`, the documentation and `uninstall.sh` in `/usr/local/share/skytender/` |
 | **Agent** | on | backs up this Mac: launchd job `de.skytender.agent` (root), set up and started right away; the pairing code is in the install log and comes from `sudo skytender agent pairing-code` |
-| **Server** | off | the web UI and management; asks in dialogs during the installation, see [Server or standby on a Mac](#server-or-standby-on-a-mac). Greyed out on a Mac that already is a server |
+| **Server** | off | the web UI and management; asks in dialogs during the installation, see [Server or standby on a Mac](#server-or-standby-on-a-mac). Ticked and greyed out on a Mac that already is a server |
 
 Tick both for a Mac that runs the server and is backed up itself. After the installation of the agent: Full Disk Access, pairing and rclone, as in [3. MacBooks](#3-macbooks-the-12-tb-macbook-last).
 
-**In Terminal**, `sudo installer -pkg skytender-<ver>.pkg -target /` installs the defaults (command and agent) and shows no dialogs; set up a server afterwards with `sudo skytender server setup`. To leave out the agent, see [packaging/README.md](../packaging/README.md#macos-installer-and-uninstaller).
+**In Terminal**, `sudo installer -pkg skytender-<ver>.pkg -target /` installs the defaults (command and agent) and shows no dialogs; set up a server afterwards with `sudo skytender server setup`. To leave out the agent, see [packaging/README.md](../packaging/README.md#macos-installer-package).
 
 ### Server or standby on a Mac
 
@@ -187,7 +198,7 @@ The plan puts both servers on Linux, but the server also runs on macOS. Pick a M
 | Take over – this Mac replaces the active server | pick the fleet bundle, its passphrase | this Mac becomes active (epoch + 1); the old server demotes itself and can be shut down |
 | Earlier server – start it again (only offered if this Mac has data of a removed server) | – | the earlier server with its kept data runs again |
 
-The address of the active server is its **server API on port 8444**, not the web UI's 8443. If something fails, the dialog shows the error and offers "Try again"; "Skip" finishes the installation without a server. If the bundle can't be read from its folder, move it to `/Users/Shared` and try again. To start a new fleet, standby or takeover on a Mac that still has data of an earlier server, delete that data first (uninstaller with "Remove server" and "Also delete configuration and data").
+The address of the active server is its **server API on port 8444**, not the web UI's 8443. If something fails, the dialog shows the error and offers "Try again"; "Skip" finishes the installation without a server. If the bundle can't be read from its folder, move it to `/Users/Shared` and try again. To start a new fleet, standby or takeover on a Mac that still has data of an earlier server, delete that data first: [Skytender Installer](#the-installer-app) does it in one go, in Terminal use `uninstall.sh --server --purge`.
 
 **In Terminal**, or if you skipped the dialogs, `server setup` does the same:
 
@@ -201,27 +212,28 @@ Either way it creates the hidden system user **`_skytender`** (alias `skytender`
 
 - **Log:** `/Library/Logs/skytender/server.log`
 - **Stop and start:** `sudo launchctl bootout system/de.skytender.server` stops it until the next boot; to keep it off across reboots, run `sudo launchctl disable system/de.skytender.server` first. `sudo skytender server setup` starts it again (and enables it). `skytender server promote` on the command line needs the server stopped; the "Promote" button on the standby's Settings page doesn't.
-- **Back to standby:** a server that was active for a while and is now *fenced* becomes a standby again with a fresh bundle from the active server: remove it with its data (uninstaller: "Remove server" + "Also delete configuration and data", or `sudo /usr/local/share/skytender/uninstall.sh --server --purge`), then set it up as a standby as above.
+- **Back to standby:** a server that was active for a while and is now *fenced* becomes a standby again with a fresh bundle from the active server: remove it with its data (Skytender Installer: switch **Server** off and tick **Also delete its data**, or `sudo /usr/local/share/skytender/uninstall.sh --server --purge`), then set it up as a standby as above.
 - **Firewall:** if the macOS firewall is on, it must let `/usr/local/bin/skytender` accept incoming connections (System Settings → Network → Firewall → Options), otherwise agents, browsers and the standby can't reach ports 8443 and 8444. With a Developer ID signature, macOS allows it automatically unless that option is turned off.
 
 ### Updates on a Mac
 
 Install the new `skytender-<ver>.pkg` the same way. It stops agent and server, replaces the command and starts both again where they are set up; configuration, pairing and server data are kept.
 
-- The choices start where the Mac is: **Agent** is ticked unless the Mac only runs the server, **Server** is greyed out on a Mac that is a server (it is updated anyway).
+- The choices start where the Mac is: **Agent** is ticked unless the Mac only runs the server, **Server** is ticked and greyed out on a Mac that is a server (it is always updated).
 - The package replaces the server's plist in `/Library/LaunchDaemons`, so changes made there are lost. A server turned off with `launchctl disable` stays off.
 - A server set up by hand with an earlier package ran as root; the first update creates `_skytender` and hands the data directory and log over to it.
 - With a Developer ID signature, Full Disk Access survives the update; otherwise grant it again.
 
 ### Removing agent or server from a Mac
 
-Double-click `skytender-uninstall-<ver>.pkg` (it installs no files) and choose on the Installation Type page:
+In [Skytender Installer](#the-installer-app), switch off **Agent**, **Server** or both:
 
-| Choice | Default | What it removes |
+| Switched off | What goes | What stays |
 |---|---|---|
-| **Remove agent** | ticked if installed | stops the agent and removes its launchd job; configuration, pairing and repo passwords stay |
-| **Remove server** | ticked if set up | stops the server and removes its launchd job; its data (fleet CA, database) and the user `_skytender` stay |
-| **Also delete configuration and data** | off | additionally deletes the configuration and data of what is removed: repo passwords, fleet CA, database, `_skytender`. Asks once more before deleting |
+| **Agent** | the agent and its launchd job | configuration, pairing and repo passwords |
+| **Server** | the server and its launchd job | fleet CA, database and the user `_skytender` |
+
+With **Also delete its data** ticked, what stays is deleted too; the app asks for an extra confirmation.
 
 Once neither agent nor server is left, the `skytender` command is removed too. Backups in the cloud are never touched. Kept data is picked up again by a later installation (the agent keeps its pairing; for the server, choose "Earlier server").
 

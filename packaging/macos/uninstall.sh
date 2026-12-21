@@ -10,7 +10,7 @@
 # picks them up again. CAUTION with --purge: the agent's repo passwords and the server's fleet
 # CA can't be recovered; without the emergency kit the backups can no longer be read.
 # Once neither agent nor server is left, the command itself is removed too.
-# Also used by the Skytender uninstaller package (skytender-uninstall-<version>.pkg).
+# Also used by the app Skytender Installer.
 set -e
 [ "$(id -u)" = 0 ] || { echo "please run with sudo"; exit 1; }
 
