@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use skytender_proto::config::DEFAULT_PACK_SIZE_MIB;
 pub use skytender_proto::config::RcloneTransport;
 use skytender_proto::status::{Progress, Transfer};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -65,6 +66,8 @@ pub struct Repo {
     pub repository: String,
     pub password_file: PathBuf,
     pub connections: u32,
+    /// `--pack-size` for commands that write pack files (backup, prune).
+    pub pack_size_mib: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -517,6 +520,9 @@ impl Tools {
                     report_transfers(&mut c);
                 }
             }
+        }
+        if repo.pack_size_mib != DEFAULT_PACK_SIZE_MIB {
+            c.arg("--pack-size").arg(repo.pack_size_mib.to_string());
         }
         c.arg("--cache-dir")
             .arg(&self.cache_dir)
@@ -1697,6 +1703,7 @@ mod tests {
                 repository: format!("rclone:loc:{}/repo-{transport:?}", d.path().display()),
                 password_file: d.path().join("sec/repo.password"),
                 connections: 2,
+                pack_size_mib: 16,
             };
             let run = async {
                 tools.init(&repo).await.expect("restic init");
@@ -1710,6 +1717,61 @@ mod tests {
             };
             tokio::time::timeout(Duration::from_secs(120), run).await.expect("restic hung");
         }
+    }
+
+    /// With real restic and rclone (skipped when they're missing): the target's pack size
+    /// applies to backups and to what prune repacks.
+    #[tokio::test]
+    async fn pack_size_applies_to_backup_and_prune() {
+        let (Some(restic), Some(rclone)) = (on_path("restic"), on_path("rclone")) else {
+            eprintln!("restic or rclone not on PATH – skipping");
+            return;
+        };
+        let d = tempfile::tempdir().unwrap();
+        let mut noise = vec![0u8; 80 << 20];
+        getrandom::fill(&mut noise).unwrap();
+        std::fs::write(d.path().join("data"), noise).unwrap();
+        generate_password_file(&d.path().join("pw")).unwrap();
+        let conf = d.path().join("rclone.conf");
+        std::fs::write(&conf, "").unwrap();
+        let tools = Tools {
+            restic,
+            rclone,
+            rclone_config: Some(conf),
+            cache_dir: d.path().join("cache"),
+            rclone_transport: RcloneTransport::Socket,
+            socket_dir: Some(d.path().join("s")),
+        };
+        let small = Repo {
+            repository: format!("rclone::local:{}/repo", d.path().display()),
+            password_file: d.path().join("pw"),
+            connections: 2,
+            pack_size_mib: 4,
+        };
+        let large = Repo { pack_size_mib: 64, ..small.clone() };
+        let largest_pack = || {
+            let dirs = std::fs::read_dir(d.path().join("repo/data")).unwrap();
+            let packs = dirs.flat_map(|e| std::fs::read_dir(e.unwrap().path()).unwrap());
+            packs.map(|e| e.unwrap().metadata().unwrap().len()).max().unwrap()
+        };
+        let req = BackupRequest {
+            paths: vec![d.path().join("data").display().to_string()],
+            host: "test".into(),
+            ..Default::default()
+        };
+        let (_tx, rx) = watch::channel(false);
+        tools.init(&small).await.expect("restic init");
+        let out = tools.backup(&small, &req, |_| {}, rx.clone()).await.unwrap();
+        assert_eq!(out.exit_code, Some(exit::OK), "{:?}", out.error_text());
+        // a pack is closed once it reaches 4 MiB; the last blob can add up to 8 MiB
+        assert!(largest_pack() < 13 << 20, "{}", largest_pack());
+
+        // enough small packs for prune to repack them (it leaves fewer than 10 alone)
+        let args = ["prune", "--repack-smaller-than", "30M"].map(String::from);
+        let run = tools.run_json(&large, &args, |_| {}, rx).await.unwrap();
+        assert_eq!(run.exit_code, Some(exit::OK), "{}", run.error_text());
+        // 80 MiB don't fit into one pack of 64 MiB, so at least one has 32 MiB or more
+        assert!(largest_pack() >= 32 << 20, "{}", largest_pack());
     }
 
     /// With real restic and rclone (skipped when they're missing): both transports report how
@@ -1741,6 +1803,7 @@ mod tests {
                 repository: format!("rclone::local:{}/repo-{transport:?}", d.path().display()),
                 password_file: d.path().join("pw"),
                 connections: 2,
+                pack_size_mib: 16,
             };
             let req = BackupRequest {
                 paths: vec![d.path().join("data").display().to_string()],
@@ -1846,6 +1909,7 @@ mod tests {
             repository: format!("rclone::local:{}", repo_dir.display()),
             password_file: pw.clone(),
             connections: 4,
+            pack_size_mib: 16,
         };
         let data = d.path().join("data");
         std::fs::create_dir(&data).unwrap();

@@ -152,6 +152,11 @@ pub struct Target {
     /// `-o rclone.connections=…` (phase 0: 16 works best for all three clouds).
     #[serde(default = "default_connections")]
     pub connections: u32,
+    /// restic's `--pack-size` in MiB for new pack files (4–128). Only passed on, and only
+    /// serialized, when it isn't restic's default: agents before 1.4.0 don't know the field and
+    /// would reject the whole config.
+    #[serde(default = "default_pack_size", skip_serializing_if = "is_default_pack_size")]
+    pub pack_size_mib: u32,
     /// The repo's password file; default: `<secrets_dir>/<name>.password`.
     pub password_file: Option<PathBuf>,
     /// Repo maintenance (per node using the target).
@@ -196,6 +201,18 @@ fn default_base_path() -> String {
 }
 fn default_connections() -> u32 {
     16
+}
+
+/// restic's own default pack size in MiB.
+pub const DEFAULT_PACK_SIZE_MIB: u32 = 16;
+/// The pack sizes restic accepts, in MiB.
+pub const PACK_SIZES_MIB: std::ops::RangeInclusive<u32> = 4..=128;
+
+pub fn default_pack_size() -> u32 {
+    DEFAULT_PACK_SIZE_MIB
+}
+fn is_default_pack_size(v: &u32) -> bool {
+    *v == DEFAULT_PACK_SIZE_MIB
 }
 
 /// What gets backed up.
@@ -426,6 +443,18 @@ retention = { daily = 3, weekly = 2, monthly = 1, yearly = 0 }
         assert_eq!(pl.conditions.wake_delay, Some(Duration::from_secs(600)));
         assert_eq!(pl.bandwidth[0].upload_kib, Some(20000));
         assert_eq!(c.plan("home-pcloud").unwrap().retention, Retention::default());
+    }
+
+    #[test]
+    fn default_pack_size_is_not_serialized() {
+        // agents before 1.4.0 reject a config with this field
+        let mut t = toml::from_str::<AgentConfig>(SAMPLE).unwrap().target("pcloud").unwrap().clone();
+        assert_eq!(t.pack_size_mib, 16);
+        assert!(!serde_json::to_string(&t).unwrap().contains("pack_size"));
+        t.pack_size_mib = 64;
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""pack_size_mib":64"#), "{json}");
+        assert_eq!(serde_json::from_str::<Target>(&json).unwrap(), t);
     }
 
     #[test]

@@ -93,11 +93,13 @@ sudo skytender server setup --name home                 # fleet CA, starts the s
 3. **Upload the rclone configuration:** Targets → rclone configuration → upload your own `rclone.conf` (path: `rclone config file`). The server distributes it to all nodes, where it's stored as `/var/lib/skytender/rclone.conf` or `/Library/Application Support/skytender/state/rclone.conf` (0600). Without an upload, the local configuration still applies (`sudo rclone config` or `/etc/skytender/rclone.conf`). The server renews **kDrive** tokens (and those of other OAuth remotes with refresh tokens) itself and only hands the nodes the currently valid access token – no `rclone config reconnect` per node. So that the server doesn't compete with your own machine for the same token, get a separate one for it: run `rclone authorize "kdrive"` and paste the output under Targets → rclone configuration → "Insert a new token". The server needs rclone and internet access for this.
 4. Create the **targets** (Targets → Add target); the remote dropdown lists the remotes of the uploaded `rclone.conf`:
 
-   | Name | Remote | Base path | Parallel rclone connections |
-   |---|---|---|---|
-   | pcloud | pcloud | restic | 16 |
-   | internxt | internxt | restic | 16 |
-   | kdrive | kdrive | restic | 16 |
+   | Name | Remote | Base path | Parallel rclone connections | Pack size (MiB) |
+   |---|---|---|---|---|
+   | pcloud | pcloud | restic | 16 | 16 |
+   | internxt | internxt | restic | 16 | 16 |
+   | kdrive | kdrive | restic | 16 | 16 |
+
+   The pack size applies to every node on the target. If one of them has a large repo (from about 500 GB), 64 leaves about a quarter of the files there. A running job then needs up to about 1.1 GB of temporary space with 16 connections, but never more than the new data it uploads, so nodes with small backups hardly notice. Don't move a node to another target just for this: a new target has its own repo password, so its backups start over in a new repo.
 
    The form shows the repository each node gets, e.g. `rclone:pcloud:restic/<node ID>`. The maintenance times (Sun 05:00 cleanup, Wed 06:00 check, 1st of the month data check) can stay as they are.
 5. **Pair the server's own agent** (Dashboard → "Awaiting approval" → code), then create a source and plans, e.g.:
