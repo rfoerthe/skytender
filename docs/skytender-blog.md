@@ -219,7 +219,7 @@ Maintenance only starts after the first successful backup and respects the lapto
 | Alarm | Condition |
 |---|---|
 | Backup failed | 2 failures in a row |
-| Backup overdue | older than 1.5 × the cron interval, or 3 × "at least every …" |
+| Backup overdue | no success by half an interval after a missed cron slot, or for 3 × "at least every …" |
 | Check failed | immediately, with restic's repair hint |
 | Node unreachable | for more than 168 h |
 | Active server down | reported by the standby after 15 min |

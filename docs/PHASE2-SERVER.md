@@ -52,7 +52,7 @@ The **role check happens during the TLS handshake** (dedicated `ClientCertVerifi
 | Alarm | Condition |
 |---|---|
 | `failed` | ≥ 2 failures in a row (with the last error message) |
-| `overdue` | last success older than 1.5 × the cron interval (daily → 36 h, weekly → 10.5 d) or 3 × `every` (daily laptop → 72 h) |
+| `overdue` | no success by half an interval after a missed cron slot (daily → 36 h after the last run, weekly → 10.5 d, Mon–Fri → Monday 12 h after the slot) or for 3 × `every` (daily laptop → 72 h; longer if the time window is closed). Counted from when the plan was created, enabled or got its schedule or target, if that is later |
 | `unreachable` | node not reached for more than 168 h (configurable in the UI) |
 | `remote` | rclone remote of a target in use is missing on the node |
 | `config` | configuration rejected or epoch conflict |

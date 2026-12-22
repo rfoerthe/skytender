@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `unreachable` | `unreachable:<node>` | Node not reached for longer than `alert_unreachable_hours` (168 h) |
 //! | `failed` | `failed:<node>:<plan>` | ≥ 2 consecutive failures |
-//! | `overdue` | `overdue:<node>:<plan>` | last success older than 1.5 × cron interval or 3 × `every` |
+//! | `overdue` | `overdue:<node>:<plan>` | no success for half an interval after a missed cron slot, or for 3 × `every` ([`overdue_at`]) |
 //! | `remote` | `remote:<node>:<target>` | rclone remote missing on the Node |
 //! | `config` | `config:<node>` | config rejected / epoch conflict (set by the poller) |
 //! | `rclone` | `rclone-token:<remote>` | central OAuth token can't be refreshed (set by [`crate::rclone::refresh_due`]) |
@@ -12,12 +12,13 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
 use croner::Cron;
+use skytender_proto::TimeWindow;
 use skytender_proto::config::Plan;
 
 use crate::State;
-use crate::db::NodeState;
+use crate::db::{Db, NodeRow, NodeState};
 
 struct Want {
     key: String,
@@ -27,18 +28,48 @@ struct Want {
     msg: String,
 }
 
-/// How old may the last success be?
-pub fn overdue_threshold(plan: &Plan, now: DateTime<Utc>) -> Option<TimeDelta> {
-    if let Some(expr) = &plan.schedule.cron {
+/// When a Plan becomes overdue whose last success (or creation) was at `since`.
+///
+/// * cron: half an interval after the first slot missed since then. The interval is the shorter
+///   gap next to that slot, so "Mon–Fri" doesn't wait for a run on Saturday, and "hourly from 9
+///   to 17" doesn't wait for one at night.
+/// * `every`: after three intervals. Time the Plan has to wait for its window to open is added.
+pub fn overdue_at(plan: &Plan, since: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let since = since.with_timezone(&Local);
+    let at = if let Some(expr) = &plan.schedule.cron {
         let cron = Cron::from_str(expr).ok()?;
-        let l = now.with_timezone(&Local);
-        let a = cron.find_next_occurrence(&l, false).ok()?;
-        let b = cron.find_next_occurrence(&a, false).ok()?;
-        let interval = b - a;
-        return Some(interval + interval / 2);
+        let missed = cron.find_next_occurrence(&since, false).ok()?;
+        let after = cron.find_next_occurrence(&missed, false).ok().map(|t| t - missed);
+        let before = cron.find_previous_occurrence(&missed, false).ok().map(|t| missed - t);
+        let interval = after.into_iter().chain(before).min()?;
+        missed + interval / 2
+    } else {
+        let every = TimeDelta::from_std(plan.schedule.every?).ok()?;
+        let Some(w) = plan.schedule.window else { return Some((since + every * 3).with_timezone(&Utc)) };
+        let at = opens(w, since + every) + every * 2;
+        // the last chance to run was before the window closed; allow for one after it reopens
+        if w.contains(at.time()) { at } else { opens(w, at) + every }
+    };
+    Some(at.with_timezone(&Utc))
+}
+
+/// `t`, or when the window opens next if it is closed at `t`.
+fn opens(w: TimeWindow, t: DateTime<Local>) -> DateTime<Local> {
+    if w.contains(t.time()) {
+        return t;
     }
-    let every = TimeDelta::from_std(plan.schedule.every?).ok()?;
-    Some(every * 3)
+    let day = t.date_naive() + TimeDelta::days((t.time() > w.start).into());
+    // the clock change can skip the opening time; then an hour later is close enough
+    let start = day.and_time(w.start);
+    let local = |x| Local.from_local_datetime(&x).earliest();
+    local(start).or_else(|| local(start + TimeDelta::hours(1))).unwrap_or(t)
+}
+
+/// Is an enabled Plan of the Node overdue? Counted from its last success, but not from before it
+/// got its current schedule and target ([`Db::plan_since`]).
+pub fn is_overdue(db: &Db, n: &NodeRow, plan: &Plan, last_success: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    let since = last_success.max(db.plan_since(&n.id, &plan.name).ok().flatten()).or(n.paired_at);
+    plan.enabled && since.and_then(|t| overdue_at(plan, t)).is_some_and(|t| now > t)
 }
 
 fn human(d: TimeDelta) -> String {
@@ -105,24 +136,20 @@ pub async fn evaluate(st: &State) {
                     ),
                 });
             }
-            if let Some(limit) = overdue_threshold(p, now) {
-                let since = ps.and_then(|x| x.last_success).or(n.paired_at).unwrap_or(now);
-                if now - since > limit {
-                    let last = ps
-                        .and_then(|x| x.last_success)
-                        .map(|t| t.with_timezone(&Local).format("%m-%d %H:%M").to_string());
-                    want.push(Want {
-                        key: format!("overdue:{}:{}", n.id, p.name),
-                        kind: "overdue",
-                        node: n.id.clone(),
-                        plan: Some(p.name.clone()),
-                        msg: format!(
-                            "Plan {} on {name} overdue – last success: {}",
-                            p.name,
-                            last.unwrap_or_else(|| "never".into())
-                        ),
-                    });
-                }
+            let last_success = ps.and_then(|x| x.last_success);
+            if is_overdue(&st.db, n, p, last_success, now) {
+                let last = last_success.map(|t| t.with_timezone(&Local).format("%m-%d %H:%M").to_string());
+                want.push(Want {
+                    key: format!("overdue:{}:{}", n.id, p.name),
+                    kind: "overdue",
+                    node: n.id.clone(),
+                    plan: Some(p.name.clone()),
+                    msg: format!(
+                        "Plan {} on {name} overdue – last success: {}",
+                        p.name,
+                        last.unwrap_or_else(|| "never".into())
+                    ),
+                });
             }
         }
         // certificate is expiring (renewal didn't work)
@@ -296,14 +323,41 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    /// Local time in December 2026 (the 18th is a Friday).
+    fn at(day: u32, hour: u32, min: u32) -> DateTime<Utc> {
+        Local.with_ymd_and_hms(2026, 12, day, hour, min, 0).unwrap().with_timezone(&Utc)
+    }
+
     #[test]
-    fn thresholds() {
-        let now = Utc::now();
-        let daily = plan(r#"{"name":"p","source":"s","target":"t","schedule":{"cron":"0 1 * * *"}}"#);
-        assert_eq!(overdue_threshold(&daily, now), Some(TimeDelta::hours(36)));
-        let weekly = plan(r#"{"name":"p","source":"s","target":"t","schedule":{"cron":"0 3 * * 0"}}"#);
-        assert_eq!(overdue_threshold(&weekly, now), Some(TimeDelta::hours(252)));
-        let laptop = plan(r#"{"name":"p","source":"s","target":"t","schedule":{"every":"24h"}}"#);
-        assert_eq!(overdue_threshold(&laptop, now), Some(TimeDelta::hours(72)));
+    fn cron_plans_are_overdue_after_a_missed_slot() {
+        let due = |cron: &str, since| {
+            let p = plan(&format!(r#"{{"name":"p","source":"s","target":"t","schedule":{{"cron":"{cron}"}}}}"#));
+            overdue_at(&p, since).unwrap()
+        };
+        // regular schedules: 1.5 intervals after the run
+        assert_eq!(due("0 1 * * *", at(8, 1, 0)), at(9, 13, 0));
+        assert_eq!(due("0 3 * * 0", at(6, 3, 0)), at(16, 15, 0));
+        assert_eq!(due("0 1 * * *", at(8, 20, 0)), at(9, 13, 0), "a run by hand in between doesn't matter");
+        // Mon–Fri: not on the weekend, but as quickly as usual during the week
+        assert_eq!(due("0 1 * * 1-5", at(18, 1, 0)), at(21, 13, 0));
+        assert_eq!(due("0 1 * * 1-5", at(17, 1, 0)), at(18, 13, 0));
+        // hourly from 9 to 17: not at night
+        assert_eq!(due("0 9-17 * * *", at(8, 17, 0)), at(9, 9, 30));
+        assert_eq!(due("0 9-17 * * *", at(8, 16, 0)), at(8, 17, 30));
+        assert_eq!(due("0 1 1,15 * *", at(1, 1, 0)), at(22, 1, 0));
+    }
+
+    #[test]
+    fn interval_plans_are_overdue_after_three_intervals() {
+        let due = |schedule: &str, since| {
+            let p = plan(&format!(r#"{{"name":"p","source":"s","target":"t","schedule":{{{schedule}}}}}"#));
+            overdue_at(&p, since).unwrap()
+        };
+        assert_eq!(due(r#""every":"24h""#, at(8, 10, 0)), at(11, 10, 0));
+        let hourly = r#""every":"1h","window":"08:00-23:00""#;
+        assert_eq!(due(hourly, at(8, 10, 0)), at(8, 13, 0));
+        assert_eq!(due(hourly, at(8, 22, 30)), at(9, 10, 0), "closed until 8, then two more intervals");
+        assert_eq!(due(hourly, at(8, 21, 0)), at(9, 9, 0), "not while the window is closed");
+        assert_eq!(due(r#""every":"24h","window":"22:00-06:00""#, at(8, 23, 0)), at(11, 23, 0));
     }
 }

@@ -292,8 +292,10 @@ struct NodeView {
     error: String,
     sync: String,
     sync_class: &'static str,
+    /// Enabled plans; ok, bad (failing) and overdue don't overlap.
     plans_ok: usize,
     plans_bad: usize,
+    plans_overdue: usize,
     plans_total: usize,
     running: Vec<RunView>,
     /// Last runs, oldest first, padded to [`HISTORY_LEN`] (dashboard strip).
@@ -318,6 +320,7 @@ struct Kpis {
     plans_ok: usize,
     plans_total: usize,
     plans_bad: usize,
+    plans_overdue: usize,
     uploaded_value: String,
     uploaded_unit: String,
     uploaded_note: String,
@@ -430,14 +433,18 @@ fn sync_state(n: &NodeRow, epoch: u64) -> (String, &'static str) {
 fn node_view(st: &State, n: &NodeRow) -> NodeView {
     let epoch = st.db.epoch().unwrap_or(1);
     let (sync, sync_class) = sync_state(n, epoch);
-    let (mut ok, mut bad, mut total) = (0, 0, 0);
+    let (mut ok, mut bad, mut overdue, mut total) = (0, 0, 0, 0);
     let mut running = Vec::new();
     if let Some(s) = &n.status {
-        for p in s.agent.plans.iter().filter(|p| p.enabled && p.kind == JobKind::Backup) {
+        for p in plan_defs(st, n).iter().filter(|p| p.enabled) {
             total += 1;
-            if p.consecutive_failures > 0 || matches!(p.last_status, Some(JobStatus::Failed)) {
+            let ps = plan_status(n, p);
+            let last_success = ps.and_then(|x| x.last_success);
+            if ps.is_some_and(|x| x.consecutive_failures > 0 || x.last_status == Some(JobStatus::Failed)) {
                 bad += 1;
-            } else if p.last_success.is_some() {
+            } else if crate::alerts::is_overdue(&st.db, n, p, last_success, Utc::now()) {
+                overdue += 1;
+            } else if last_success.is_some() {
                 ok += 1;
             }
         }
@@ -458,6 +465,7 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         sync_class,
         plans_ok: ok,
         plans_bad: bad,
+        plans_overdue: overdue,
         plans_total: total,
         running,
         history,
@@ -519,6 +527,7 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
     };
     let plans_ok = views.iter().map(|v| v.plans_ok).sum();
     let plans_bad: usize = views.iter().map(|v| v.plans_bad).sum();
+    let plans_overdue = views.iter().map(|v| v.plans_overdue).sum();
     let plans_total = views.iter().map(|v| v.plans_total).sum();
 
     let jobs = st.db.jobs_since(Utc::now() - chrono::Duration::hours(24)).unwrap_or_default();
@@ -537,18 +546,18 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
     // The enabled backup plan whose last success lies furthest back ("never" wins).
     let mut oldest: Option<(Option<DateTime<Utc>>, String)> = None;
     for n in paired {
-        let Some(s) = &n.status else { continue };
-        for p in s.agent.plans.iter().filter(|p| p.enabled && p.kind == JobKind::Backup) {
+        for p in plan_defs(st, n).iter().filter(|p| p.enabled && n.status.is_some()) {
+            let last_success = plan_status(n, p).and_then(|x| x.last_success);
             let older = match &oldest {
                 None => true,
-                Some((cur, _)) => match (p.last_success, cur) {
+                Some((cur, _)) => match (last_success, cur) {
                     (None, Some(_)) => true,
                     (Some(a), Some(b)) => a < *b,
                     _ => false,
                 },
             };
             if older {
-                oldest = Some((p.last_success, format!("{} / {}", n.display_name(), p.name)));
+                oldest = Some((last_success, format!("{} / {}", n.display_name(), p.name)));
             }
         }
     }
@@ -567,6 +576,7 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
         plans_ok,
         plans_total,
         plans_bad,
+        plans_overdue,
         uploaded_value,
         uploaded_unit,
         uploaded_note,
@@ -661,14 +671,28 @@ fn plan_defs(st: &State, n: &NodeRow) -> Vec<Plan> {
     }
 }
 
+/// What the agent last reported about a plan (`None`: it didn't have it yet).
+fn plan_status<'a>(n: &'a NodeRow, p: &Plan) -> Option<&'a skytender_proto::status::PlanStatus> {
+    n.status.as_ref()?.agent.plans.iter().find(|x| x.kind == JobKind::Backup && x.name == p.name)
+}
+
 fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
     let status = n.status.as_ref();
     let mut out = Vec::new();
     for p in plan_defs(st, n) {
-        let ps = status.and_then(|s| s.agent.plans.iter().find(|x| x.name == p.name));
+        let ps = plan_status(n, &p);
         let running = status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name));
-        let (label, class) = if running { ("running", "run") } else { status_label(ps.and_then(|x| x.last_status)) };
+        let (mut label, mut class) =
+            if running { ("running", "run") } else { status_label(ps.and_then(|x| x.last_status)) };
         let mut note = Vec::new();
+        if status.is_some() && crate::alerts::is_overdue(&st.db, n, &p, ps.and_then(|x| x.last_success), Utc::now()) {
+            // a failure or the current run says more than "overdue"
+            if matches!(class, "ok" | "muted") {
+                (label, class) = ("overdue", "warn");
+            } else {
+                note.push("overdue".to_string());
+            }
+        }
         if ps.is_none() {
             note.push("not on the node yet".to_string());
         }
@@ -1986,16 +2010,14 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
         return html(plan_tpl(&st, &n, &original, e, f)?);
     }
     let mut done = format!("Plan {} saved", plan.name);
-    if let Some(old) = st.db.plans(&id)?.into_iter().find(|p| p.name == original && p.target != plan.target)
-        && may_have_backups(&st, &n, &old)?
+    let old = st.db.plans(&id)?.into_iter().find(|p| p.name == original);
+    if let Some(old) = old.as_ref().filter(|p| p.target != plan.target)
+        && may_have_backups(&st, &n, old)?
     {
         st.db.keep_target(&id, &old.target)?;
         done.push_str(&format!(". {}", kept_text(&old.target)));
     }
-    if !original.is_empty() && original != plan.name {
-        st.db.delete_item(&id, "plan", &original)?;
-    }
-    st.db.put_item(&id, "plan", &plan.name, &plan)?;
+    st.db.save_plan(&id, old.as_ref(), &plan)?;
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
     Ok(back(&format!("/nodes/{id}"), Some(&done), None))
@@ -2294,7 +2316,7 @@ async fn plan_delete(
             _ => format!("Plan {name} deleted"),
         }
     };
-    st.db.delete_item(&id, "plan", &name)?;
+    st.db.delete_plan(&id, &name)?;
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
     let mut r = back(&path, Some(&done), None);
@@ -3224,6 +3246,7 @@ mod tests {
             sync_class: "ok",
             plans_ok: 0,
             plans_bad: 0,
+            plans_overdue: 0,
             plans_total: 0,
             running: vec![],
             history: vec![],
