@@ -722,6 +722,12 @@ fn print_status(st: &AgentStatus) {
             println!("  #{} {} → {} ({}){init}  {prog}", r.job_id, r.plan, r.target, r.trigger);
         }
     }
+    if !st.waiting_restores.is_empty() {
+        println!("\nWaiting for maintenance to finish:");
+        for r in &st.waiting_restores {
+            println!("  restore from {} to {}", r.target, r.destination);
+        }
+    }
     println!(
         "\n{:<20} {:<10} {:<28} {:<16} {:<12} {:<16} NOTE",
         "PLAN", "TARGET", "SCHEDULE", "LAST SUCCESS", "STATUS", "NEXT"

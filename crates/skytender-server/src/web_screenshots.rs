@@ -369,6 +369,7 @@ fn render_screenshot_pages() {
     .unwrap();
     let body = NodeBody {
         kept_targets: vec![],
+        waiting: vec![],
         node: node(),
         plans,
         maint_badge: maint_badge(&maint),
@@ -542,6 +543,7 @@ fn render_screenshot_pages() {
         check: "0 6 * * 3".into(),
         verify: "0 7 1 * *".into(),
         verify_subset: "5%".into(),
+        confirmed: None,
     };
     write(
         "target",
@@ -550,6 +552,7 @@ fn render_screenshot_pages() {
             original: "pcloud".into(),
             err: String::new(),
             password_file: String::new(),
+            confirm: String::new(),
             f,
             remotes: remote_options(
                 &crate::rclone::remotes("[pcloud]\ntype = pcloud\n[kdrive]\ntype = kdrive\n"),

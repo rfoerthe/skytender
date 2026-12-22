@@ -201,6 +201,18 @@ pub struct JobRecord {
     /// Short summary of the result (maintenance/restore), e.g. "12 snapshots removed".
     #[serde(default)]
     pub detail: Option<String>,
+    /// Deleting backups: failed, and the agent won't try again on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gave_up: bool,
+}
+
+/// A requested restore that can't start yet: maintenance has its repo to itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitingRestore {
+    pub target: String,
+    pub snapshot: String,
+    pub destination: String,
+    pub requested_at: DateTime<Utc>,
 }
 
 impl JobRecord {
@@ -298,4 +310,6 @@ pub struct AgentStatus {
     pub power: Option<PowerInfo>,
     pub running: Vec<RunningJob>,
     pub plans: Vec<PlanStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_restores: Vec<WaitingRestore>,
 }

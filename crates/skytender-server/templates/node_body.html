@@ -1,4 +1,4 @@
-{% if !node.running.is_empty() %}
+{% if !node.running.is_empty() || !waiting.is_empty() %}
 <section>
   <h2>Running now</h2>
   {% for r in node.running %}
@@ -6,6 +6,9 @@
     <progress max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress>{% if let Some(p) = r.percent %} <span class="num">{{ p }} %{{ r.percent_of }}</span>{% endif %} <span class="muted">{{ r.detail }}</span>
     {% if !r.cancelling %}<form method="post" action="/nodes/{{ node.id }}/jobs/{{ r.job_id }}/cancel" class="inline stop"
       data-confirm="{{ r.stop_note }}" data-confirm-title="Stop {{ r.plan }}?" data-confirm-ok="Stop"><button class="small danger"><svg class="i"><use href="#i-x"/></svg>Stop</button></form>{% endif %}</div>
+  {% endfor %}
+  {% for (target, dest, since) in waiting %}
+  <div class="run big"><span class="dot muted"></span><span><strong>Restore</strong> from {{ target }} to <code>{{ dest }}</code></span> <span class="muted">waiting for the maintenance on {{ target }} to finish · requested {{ since }}</span></div>
   {% endfor %}
 </section>
 {% endif %}
@@ -29,8 +32,8 @@
         <td><span class="dot {{ p.status_class }}">{{ p.status }}</span>{% if !p.note.is_empty() %}<br><span class="muted">{{ p.note }}</span>{% endif %}</td>
         <td class="nowrap">{{ p.next_due }}</td>
         <td class="actions-cell wrap"><div class="acts">
-          <button class="small secondary" hx-post="/nodes/{{ node.id }}/plans/{{ p.name }}/run" hx-target="#flash" hx-swap="innerHTML"><svg class="i"><use href="#i-play"/></svg>Back up now</button>
-          <a class="button small ghost" href="/nodes/{{ node.id }}/plans/{{ p.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+          <button class="small secondary" hx-post="/nodes/{{ node.id }}/plans/{{ p.name|urlencode_strict }}/run" hx-target="#flash" hx-swap="innerHTML"><svg class="i"><use href="#i-play"/></svg>Back up now</button>
+          <a class="button small ghost" href="/nodes/{{ node.id }}/plans/{{ p.name|urlencode_strict }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
           <button type="button" class="small ghost" data-restic-ls="/p/nodes/{{ node.id }}/plans/{{ p.name|urlencode_strict }}/restic-ls" data-plan="{{ p.name }}"
             title="restic command to list this plan's newest snapshot on the node" aria-label="restic command for {{ p.name }}"><svg class="i"><use href="#i-terminal"/></svg></button>
           <button type="button" class="small danger" data-plan-delete="/p/nodes/{{ node.id }}/plans/{{ p.name|urlencode_strict }}/delete" aria-haspopup="dialog"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
@@ -47,7 +50,7 @@
   <h2><button type="button" class="link toggle section" data-toggle="maint" data-toggle-persist aria-expanded="false" title="Show/hide maintenance and snapshots"><svg class="i"><use href="#i-chevron"/></svg></button>Maintenance &amp; Snapshots{% if let Some((class, text)) = maint_badge %} <span class="badge {{ class }}">{{ text }}</span>{% endif %}</h2>
   <div data-toggled="maint" hidden>
   <p class="muted">Browse and restore snapshots:
-    {% for t in targets.iter().chain(kept_targets) %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots" data-loading="Loading the snapshots on {{ t }}…"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
+    {% for t in targets.iter().chain(kept_targets) %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t|urlencode_strict }}/snapshots" data-loading="Loading the snapshots on {{ t }}…"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
   {% if !kept_targets.is_empty() %}<p class="muted">No plan on this node backs up to {{ kept_targets.join(", ") }} any more. The snapshots there are kept as they are: no retention, no maintenance.</p>{% endif %}
   {% if !maint.is_empty() %}
   <table class="compact">
@@ -58,7 +61,7 @@
         <td>{{ m.target }}</td><td>{{ m.label }}</td><td>{% if m.schedule_tip.is_empty() %}{{ m.schedule }}{% else %}<span class="tip" title="{{ m.schedule_tip }}">{{ m.schedule }}</span>{% endif %}</td><td>{{ m.last_success }}</td>
         <td><span class="dot {{ m.status_class }}">{{ m.status }}</span>{% if !m.note.is_empty() %}<br><span class="muted">{{ m.note }}</span>{% endif %}</td>
         <td>{{ m.next_due }}</td>
-        <td class="actions-cell"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>
+        <td class="actions-cell"><button class="small secondary" hx-post="/nodes/{{ node.id }}/maintenance/{{ m.target|urlencode_strict }}/{{ m.kind }}/run" hx-target="#flash" hx-swap="innerHTML">Run now</button></td>
       </tr>
     {% endfor %}
     </tbody>

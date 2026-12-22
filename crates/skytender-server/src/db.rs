@@ -3,7 +3,7 @@
 //! Targets, Sources and Plans are stored as JSON of the proto types, exactly in the
 //! form in which they are sent to the agents.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -65,6 +65,9 @@ CREATE INDEX IF NOT EXISTS jobs_started ON jobs(node_id, started_at);
 CREATE TABLE IF NOT EXISTS events (
     node_id TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL,
     PRIMARY KEY (node_id, seq)
+);
+CREATE TABLE IF NOT EXISTS event_logs (
+    node_id TEXT PRIMARY KEY, log_id TEXT NOT NULL, seq_base INTEGER NOT NULL, job_base INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS alerts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -566,7 +569,7 @@ impl Db {
     /// stored about it, including its repo passwords. Its open alerts are closed.
     pub fn delete_node(&self, id: &str) -> Result<()> {
         let c = self.c();
-        for t in ["items", "plan_since", "absences", "jobs", "events", "secrets"] {
+        for t in ["items", "plan_since", "absences", "jobs", "events", "event_logs", "secrets"] {
             c.execute(&format!("DELETE FROM {t} WHERE node_id = ?1"), [id])?;
         }
         c.execute(
@@ -711,17 +714,83 @@ impl Db {
         )?)
     }
 
+    /// Is there a run of `plan` that left a snapshot on `target`?
+    pub fn has_plan_snapshots(&self, node: &str, plan: &str, target: &str) -> Result<bool> {
+        Ok(self.c().query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE node_id = ?1 AND plan = ?2 AND json_extract(body, '$.target') = ?3
+               AND COALESCE(json_extract(body, '$.kind'), 'backup') = 'backup'
+               AND json_extract(body, '$.snapshot_id') IS NOT NULL)",
+            [node, plan, target],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn has_items(&self, node: &str) -> Result<bool> {
         Ok(self.c().query_row("SELECT EXISTS(SELECT 1 FROM items WHERE node_id = ?1)", [node], |r| r.get(0))?)
     }
 
     // ------------------------------------------------------------ Events and jobs
 
+    /// From which of the agent's events on to fetch, given the ID of its database and the highest
+    /// number in there.
+    ///
+    /// A reinstalled agent counts events and jobs from 1 again. Stored under these numbers they
+    /// would overwrite the Node's earlier runs, so from then on [`Db::insert_events`] adds what
+    /// has been reached so far. Agents before 1.6.0 send no ID; there only a lower number shows it.
+    pub fn next_events(&self, node: &str, log_id: &str, last_seq: i64) -> Result<i64> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let fetched: i64 = tx.query_row("SELECT event_seq FROM nodes WHERE id = ?1", [node], |r| r.get(0))?;
+        let known: String = tx
+            .query_row("SELECT log_id FROM event_logs WHERE node_id = ?1", [node], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default();
+        let new = if known.is_empty() || log_id.is_empty() {
+            // 0: also a log whose old entries have all been removed
+            last_seq < fetched && (last_seq > 0 || !log_id.is_empty())
+        } else {
+            known != log_id
+        };
+        if new || known != log_id {
+            tx.execute(
+                "INSERT INTO event_logs(node_id, log_id, seq_base, job_base) VALUES (?1, ?2, 0, 0)
+                 ON CONFLICT(node_id) DO UPDATE SET log_id = excluded.log_id",
+                [node, log_id],
+            )?;
+        }
+        if new {
+            tx.execute(
+                "UPDATE event_logs SET
+                   seq_base = MAX(seq_base, (SELECT COALESCE(MAX(seq), 0) FROM events WHERE node_id = ?1)),
+                   job_base = MAX(job_base, (SELECT COALESCE(MAX(id), 0) FROM jobs WHERE node_id = ?1))
+                 WHERE node_id = ?1",
+                [node],
+            )?;
+            tx.execute("UPDATE nodes SET event_seq = 0 WHERE id = ?1", [node])?;
+            tracing::warn!(node, "the agent has a new database – its runs are numbered on from the earlier ones");
+        }
+        tx.commit()?;
+        Ok(if new || last_seq < fetched { 0 } else { fetched })
+    }
+
     /// Stores a Node's events; job results also go into `jobs`.
     pub fn insert_events(&self, node: &str, events: &[Event]) -> Result<()> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        let (seq_base, job_base): (i64, i64) = tx
+            .query_row("SELECT seq_base, job_base FROM event_logs WHERE node_id = ?1", [node], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
         for e in events {
+            let mut e = e.clone();
+            e.seq += seq_base;
+            match &mut e.kind {
+                EventKind::JobStarted { job_id, .. } => *job_id += job_base,
+                EventKind::JobFinished { job } => job.id += job_base,
+                _ => {}
+            }
             let body = serde_json::to_string(&e)?;
             let kind = serde_json::to_value(&e.kind)?.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string();
             tx.execute(
@@ -818,6 +887,21 @@ impl Db {
             }
         }
         Ok(done)
+    }
+
+    /// The newest deletion of each plan's backups on each target, where the agent has given up.
+    pub fn failed_deletions(&self, node: &str) -> Result<Vec<JobRecord>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT body FROM jobs WHERE node_id = ?1 AND json_extract(body, '$.kind') = 'delete' ORDER BY started_at, id",
+        )?;
+        let rows = st.query_map([node], |r| from_json::<JobRecord>(&r.get::<_, String>(0)?))?;
+        let mut newest = BTreeMap::new();
+        for j in rows {
+            let j = j?;
+            newest.insert((j.plan.clone(), j.target.clone()), j);
+        }
+        Ok(newest.into_values().filter(|j| j.gave_up).collect())
     }
 
     /// Deletes history older than `before`: all events, and the successful and cancelled runs

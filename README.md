@@ -129,6 +129,7 @@ All of this lives on the **Settings** page: the server's role (with "Promote" on
 | Backup overdue | no success by half an interval after a missed cron slot, or for 3 × "at least every …" (longer if the time window is closed); not while the Node is offline, and only after 3 h online once it is back |
 | Clean-up failed | 2 failures in a row |
 | Check failed | immediately, with restic's repair hint |
+| Deleting backups failed | when the agent has given up after its retries |
 | rclone remote missing | the remote of a Target in use is not set up on the Node (neither centrally nor locally) |
 | rclone token not renewed | the server can't renew the OAuth token of a remote in the central rclone.conf |
 | Configuration rejected | a Node refuses the configuration the server pushes |

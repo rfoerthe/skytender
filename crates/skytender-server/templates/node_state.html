@@ -1,0 +1,5 @@
+{% if !node.error.is_empty() %}<div class="flash warn">Last poll failed: {{ node.error }}</div>{% endif %}
+<div class="actions">
+  <span class="dot {{ node.sync_class }}">Configuration {{ node.sync }}</span>
+  {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
+</div>

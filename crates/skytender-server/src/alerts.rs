@@ -18,7 +18,7 @@ use skytender_proto::TimeWindow;
 use skytender_proto::config::Plan;
 
 use crate::State;
-use crate::db::{Db, NodeRow, NodeState};
+use crate::db::{Alert, Db, NodeRow, NodeState};
 
 struct Want {
     key: String,
@@ -245,6 +245,27 @@ pub async fn evaluate(st: &State) {
                 });
             }
         }
+        // backups that should have been deleted are still there, and the agent has given up
+        for j in st.db.failed_deletions(&n.id).unwrap_or_default() {
+            let plan = j.plan.strip_prefix("delete:").unwrap_or(&j.plan);
+            // a plan of that name looks after them again; without the target nobody can
+            if plans.iter().any(|p| p.name == plan && p.target == j.target)
+                || !matches!(st.db.target(&j.target), Ok(Some(_)))
+            {
+                continue;
+            }
+            want.push(Want {
+                key: format!("delete:{}:{plan}:{}", n.id, j.target),
+                kind: "delete",
+                node: n.id.clone(),
+                plan: Some(plan.to_string()),
+                msg: format!(
+                    "The backups of plan {plan} on {} couldn't be deleted on {name}: {}",
+                    j.target,
+                    j.error.as_deref().unwrap_or("unknown error")
+                ),
+            });
+        }
         // missing rclone remotes
         {
             let mut seen = HashSet::new();
@@ -302,7 +323,22 @@ pub async fn notify_text(st: &State, subject: &str, body: &str) {
 /// history.
 pub async fn raise(st: &State, key: &str, kind: &str, node: Option<&str>, plan: Option<&str>, msg: &str) {
     if st.mode() != crate::role::Mode::Active {
-        let new = crate::lock(&st.mem_alerts).insert(key.to_string(), msg.to_string()).is_none();
+        let new = {
+            let mut open = crate::lock(&st.mem_alerts);
+            let old = open.get(key).map(|a| a.raised_at);
+            let alert = Alert {
+                id: 0,
+                key: key.to_string(),
+                kind: kind.to_string(),
+                node_id: node.map(str::to_string),
+                plan: plan.map(str::to_string),
+                message: msg.to_string(),
+                raised_at: old.unwrap_or_else(Utc::now),
+                cleared_at: None,
+            };
+            open.insert(key.to_string(), alert);
+            old.is_none()
+        };
         if new {
             tracing::warn!(key, "alert ({}): {msg}", st.mode().label());
             crate::mail::notify(st, &format!("[Skytender] PROBLEM: {}", short(msg)), msg).await;
@@ -319,10 +355,31 @@ pub async fn raise(st: &State, key: &str, kind: &str, node: Option<&str>, plan: 
     }
 }
 
+/// The active server is back: from now on it reports on the nodes again. What the standby had
+/// found in the meantime is dropped without a word, since it isn't resolved.
+pub fn hand_back(st: &State) {
+    crate::lock(&st.mem_alerts).retain(|key, _| key.starts_with("server:"));
+}
+
+/// The alerts that are open from this server's point of view, newest first.
+///
+/// A standby has those of the active server in its copy of the DB; once that is down it judges
+/// the nodes itself. The DB of a fenced server is outdated.
+pub fn open(st: &State) -> Vec<Alert> {
+    use crate::role::Mode;
+    let mut alerts: Vec<Alert> = crate::lock(&st.mem_alerts).values().cloned().collect();
+    let mode = st.mode();
+    if mode == Mode::Active || (mode == Mode::Standby && !crate::replica::active_down(st)) {
+        alerts.extend(st.db.open_alerts().unwrap_or_default());
+    }
+    alerts.sort_by(|a, b| (b.raised_at, &a.key).cmp(&(a.raised_at, &b.key)));
+    alerts
+}
+
 pub async fn clear(st: &State, key: &str) {
     if st.mode() != crate::role::Mode::Active {
         let old = crate::lock(&st.mem_alerts).remove(key);
-        if let Some(msg) = old {
+        if let Some(Alert { message: msg, .. }) = old {
             tracing::info!(key, "alert cleared: {msg}");
             crate::mail::notify(st, &format!("[Skytender] OK: {}", short(&msg)), &format!("Resolved: {msg}")).await;
         }

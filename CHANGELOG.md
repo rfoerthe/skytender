@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Alert when deleting backups fails for good:** once the agent has given up on “Delete backups”, the
+  server raises an alert. It closes when the backups are deleted after all, when a plan of that name
+  exists on the target again, or when the target is deleted. Needs the new agent.
+- **Questions before backups lose their plan or target:** renaming a plan that may have backups, and
+  changing the remote or base path of a target that may hold some, says what happens to them and asks
+  for confirmation.
+
+### Changed
+- **Retention applies to all backups of a plan together.** restic grouped them by folders, so after a
+  change of a source's paths the old backups were kept in addition to the new ones, for good. **The
+  first cleanup after the agent's update can therefore remove more backups than usual** for plans
+  whose source paths have changed.
+- **“Send test email” uses the settings in the form,** saved or not, and leaves the form filled in.
+
+### Fixed
+- **A reinstalled agent no longer overwrites its earlier runs:** it counts from 1 again, and the
+  server replaced the old runs with the new ones. The server now numbers them on. With older agents
+  it only notices if the node has fewer events than before at the next contact.
+- **Restores that wait for maintenance** were reported as “started”, weren't visible anywhere and got
+  lost when the agent restarted. The node page now lists them, and they survive a restart. Needs the
+  new agent.
+- **A standby shows its alerts:** “active server unreachable”, and what it finds while it stands in,
+  only went out by email. The dashboard of a standby or demoted server now lists them.
+- **Names with special characters:** for a plan, source or target such as `docs#1`, “Edit”, “Back up
+  now” and other links led to `docs`. The names `.` and `..` are no longer allowed.
+- **The configuration state on the node page** (“pending”, “up to date”), Online/Offline and the last
+  poll error now update without reloading the page.
+- **The saved SMTP password can be removed.**
+- **Clearer forms:** the plan form says that 0 in all retention fields keeps everything, and that a
+  bandwidth limit is chosen when a backup starts and doesn't change until it ends.
+
 ## [1.5.1] - 2026-12-22
 
 ### Summary

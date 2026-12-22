@@ -4,16 +4,16 @@
 <p class="crumbs"><a href="/">Dashboard</a> › {{ node.name }}</p>
 <div class="ph"><div>
   <h1><span class="node"><span class="os"><svg class="i"><use href="#i-{{ node.icon }}"/></svg></span>{{ node.name }}</span>
-    {% if node.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}</h1>
+    <span id="node-online" class="dot {% if node.online %}ok{% else %}warn{% endif %}">{% if node.online %}Online{% else %}Offline{% endif %}</span></h1>
   <p class="muted">{{ node.os }} · Agent {{ node.version }} · {{ node.addr }} · ID <code>{{ node.id }}</code></p>
 </div>
 {% if paired %}<form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary"><svg class="i"><use href="#i-refresh"/></svg>Poll status now</button></form>{% endif %}
 </div>
 {% include "flash.html" %}
 <div id="flash"></div>
-{% if !node.error.is_empty() %}<div class="flash warn">Last poll failed: {{ node.error }}</div>{% endif %}
 
 {% if !paired %}
+{% if !node.error.is_empty() %}<div class="flash warn">Last poll failed: {{ node.error }}</div>{% endif %}
 <section class="card">
   <h2>Pairing</h2>
   {% if state == "foreign" %}<p>This agent belongs to another fleet. To take it over, run <code>sudo skytender agent unpair</code> on the node and restart the agent.</p>
@@ -27,9 +27,9 @@
 </section>
 {% else %}
 
-<div class="actions">
-  <span class="dot {{ node.sync_class }}">Configuration {{ node.sync }}</span>
-  {% if !managed %}<span class="muted">As soon as sources or plans are created here, the server takes over the node's configuration.</span>{% endif %}
+{#- The answer also updates #node-online above. #}
+<div id="node-state" hx-get="/p/nodes/{{ node.id }}/state" hx-trigger="every 5s" hx-swap="innerHTML">
+{% include "node_state.html" %}
 </div>
 
 {#- Filled by app.js from /p/nodes/…/plans/…/restic-ls; outside #node-body, so the 5 s refresh leaves it alone. #}
@@ -73,8 +73,8 @@
         <td>{% for p in s.paths %}<code>{{ p }}</code><br>{% endfor %}</td>
         <td>{% for e in s.excludes %}<code>{{ e }}</code><br>{% endfor %}</td>
         <td class="muted">{% if s.default_excludes %}OS excludes {% endif %}{% if s.exclude_caches %}CACHEDIR.TAG {% endif %}{% if s.one_file_system %}one file system{% endif %}</td>
-        <td class="actions-cell"><a class="button small ghost" href="/nodes/{{ node.id }}/sources/{{ s.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
-          <form method="post" action="/nodes/{{ node.id }}/sources/{{ s.name }}/delete" class="inline"
+        <td class="actions-cell"><a class="button small ghost" href="/nodes/{{ node.id }}/sources/{{ s.name|urlencode_strict }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+          <form method="post" action="/nodes/{{ node.id }}/sources/{{ s.name|urlencode_strict }}/delete" class="inline"
             data-confirm="Plans that use this source can no longer run." data-confirm-title="Delete source {{ s.name }}?" data-confirm-ok="Delete source"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form></td>
       </tr>
     {% endfor %}

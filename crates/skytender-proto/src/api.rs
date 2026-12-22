@@ -172,6 +172,10 @@ pub struct NodeStatus {
     pub remotes: Vec<String>,
     /// Highest event sequence number.
     pub last_event_seq: i64,
+    /// Identifies the agent's database: a new one counts jobs and events from 1 again.
+    /// Empty: agent doesn't report it yet (< 1.6.0).
+    #[serde(default)]
+    pub event_log_id: String,
     /// Highest epoch the agent has accepted.
     pub seen_epoch: u64,
     /// SHA-256 of the rclone.conf last taken over from the server (`None`: no central one).

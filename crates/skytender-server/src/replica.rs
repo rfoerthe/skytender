@@ -105,6 +105,7 @@ pub async fn standby_loop(st: State) {
                 *crate::lock(&st.last_replica) = Some(Utc::now());
                 tracing::debug!(active = %info.server_id, epoch = info.epoch, "DB replicated");
                 crate::alerts::clear(&st, "server:active").await;
+                crate::alerts::hand_back(&st);
             }
             Err(e) => {
                 let seen = (*crate::lock(&st.active_seen)).unwrap_or(started);

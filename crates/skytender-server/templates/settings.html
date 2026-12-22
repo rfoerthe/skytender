@@ -3,6 +3,7 @@
 {% block content %}
 <div class="ph"><div><h1>Settings</h1><p class="muted">Server role, recovery material, email alerts</p></div></div>
 {% include "flash.html" %}
+<div id="flash"></div>
 <section class="card">
   <h2>Server role: {{ mode }}</h2>
   {% if mode == "Standby" %}
@@ -80,14 +81,16 @@
       </select></label>
       <label>User <input name="smtp_user" value="{{ smtp.user }}" autocomplete="off"></label>
       <label>Password <input type="password" name="smtp_password" placeholder="{% if smtp.password.is_empty() %}empty{% else %}unchanged{% endif %}" autocomplete="new-password"></label>
+      {% if !smtp.password.is_empty() %}<label class="check"><input type="checkbox" name="smtp_password_clear"> Remove the saved password</label>{% endif %}
       <label>From <input name="smtp_from" value="{{ smtp.from }}" placeholder="skytender@example.org"></label>
       <label>Recipients (comma-separated) <input name="smtp_to" value="{{ smtp.to }}"></label>
       <label>"Unreachable" alert after (hours) <input type="number" min="1" name="unreachable_hours" value="{{ unreachable_hours }}"></label>
       <label>Agent emails on its own after (minutes without server) <input type="number" min="1" name="fallback_minutes" value="{{ fallback_minutes }}"></label>
     </div>
-    <div><button>Save</button></div>
+    <div class="form-actions"><button>Save</button>
+      <button class="secondary" formaction="/settings/test-mail" hx-post="/settings/test-mail" hx-target="#flash" hx-swap="innerHTML" hx-disabled-elt="this">Send test email</button>
+      <span class="muted">The test uses the settings above, also if they aren't saved yet.</span></div>
   </form>
-  <form method="post" action="/settings/test-mail"><button class="secondary">Send test email</button></form>
   <p class="muted">The SMTP settings are also sent to the agents: if an agent can't reach a server for a long time and its backups keep failing, it sends the email itself. So the SMTP server must be reachable from every node.</p>
 </section>
 
