@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format is based on
 - **New plans aren't overdue at once:** on a node paired some time ago, a new plan was reported
   before its first run was due. The time now counts from when the plan was created, renamed, enabled
   or got its current schedule or target.
+- **A laptop that is switched off isn't overdue:** its plans were reported after three days, although
+  the node only counts as unreachable after seven. Plans are no longer reported while their node is
+  offline. Once it is back, they get three hours online to catch up; short sessions add up. An alert
+  that is already open stays open. This applies to every node: if a machine that should always be on
+  fails, the first alert is now “unreachable”, after 168 hours by default (see Settings).
 - **The dashboard counts overdue plans:** it said “all plans succeeded” next to an overdue alert.
   Overdue plans now have a count of their own there and are marked on the node page.
 - **Kept backups stay reachable:** after deleting a target's last plan on a node with “Keep the

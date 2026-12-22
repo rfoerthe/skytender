@@ -442,7 +442,7 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
             let last_success = ps.and_then(|x| x.last_success);
             if ps.is_some_and(|x| x.consecutive_failures > 0 || x.last_status == Some(JobStatus::Failed)) {
                 bad += 1;
-            } else if crate::alerts::is_overdue(&st.db, n, p, last_success, Utc::now()) {
+            } else if crate::alerts::is_overdue(&st.db, n, p, last_success) {
                 overdue += 1;
             } else if last_success.is_some() {
                 ok += 1;
@@ -685,7 +685,7 @@ fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
         let (mut label, mut class) =
             if running { ("running", "run") } else { status_label(ps.and_then(|x| x.last_status)) };
         let mut note = Vec::new();
-        if status.is_some() && crate::alerts::is_overdue(&st.db, n, &p, ps.and_then(|x| x.last_success), Utc::now()) {
+        if status.is_some() && crate::alerts::is_overdue(&st.db, n, &p, ps.and_then(|x| x.last_success)) {
             // a failure or the current run says more than "overdue"
             if matches!(class, "ok" | "muted") {
                 (label, class) = ("overdue", "warn");

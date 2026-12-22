@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `unreachable` | `unreachable:<node>` | Node not reached for longer than `alert_unreachable_hours` (168 h) |
 //! | `failed` | `failed:<node>:<plan>` | ≥ 2 consecutive failures |
-//! | `overdue` | `overdue:<node>:<plan>` | no success for half an interval after a missed cron slot, or for 3 × `every` ([`overdue_at`]) |
+//! | `overdue` | `overdue:<node>:<plan>` | no success for half an interval after a missed cron slot, or for 3 × `every`; not while the Node is offline ([`overdue_at`]) |
 //! | `remote` | `remote:<node>:<target>` | rclone remote missing on the Node |
 //! | `config` | `config:<node>` | config rejected / epoch conflict (set by the poller) |
 //! | `rclone` | `rclone-token:<remote>` | central OAuth token can't be refreshed (set by [`crate::rclone::refresh_due`]) |
@@ -28,28 +28,56 @@ struct Want {
     msg: String,
 }
 
+/// Time online a Plan gets to catch up on a backup that became due while its Node was offline.
+const CATCH_UP: TimeDelta = TimeDelta::hours(3);
+
 /// When a Plan becomes overdue whose last success (or creation) was at `since`.
 ///
 /// * cron: half an interval after the first slot missed since then. The interval is the shorter
 ///   gap next to that slot, so "Mon–Fri" doesn't wait for a run on Saturday, and "hourly from 9
 ///   to 17" doesn't wait for one at night.
 /// * `every`: after three intervals. Time the Plan has to wait for its window to open is added.
-pub fn overdue_at(plan: &Plan, since: DateTime<Utc>) -> Option<DateTime<Utc>> {
+///
+/// If the Node was offline in between (`absences`: from, until; oldest first), the Plan isn't
+/// overdue before the Node has been online for [`CATCH_UP`] since the backup became due. The time
+/// online adds up, so a laptop that is only ever used briefly is reported in the end.
+pub fn overdue_at(
+    plan: &Plan,
+    since: DateTime<Utc>,
+    absences: &[(DateTime<Utc>, DateTime<Utc>)],
+) -> Option<DateTime<Utc>> {
     let since = since.with_timezone(&Local);
-    let at = if let Some(expr) = &plan.schedule.cron {
+    let window = plan.schedule.window;
+    let opens = |t| window.map_or(t, |w| opens(w, t));
+    let closed = |t: DateTime<Local>| window.is_some_and(|w| !w.contains(t.time()));
+    // `due`: when the backup should have started; `limit`: when it is overdue on a Node that is always on
+    let (due, limit) = if let Some(expr) = &plan.schedule.cron {
         let cron = Cron::from_str(expr).ok()?;
         let missed = cron.find_next_occurrence(&since, false).ok()?;
         let after = cron.find_next_occurrence(&missed, false).ok().map(|t| t - missed);
         let before = cron.find_previous_occurrence(&missed, false).ok().map(|t| missed - t);
         let interval = after.into_iter().chain(before).min()?;
-        missed + interval / 2
+        (missed, missed + interval / 2)
     } else {
         let every = TimeDelta::from_std(plan.schedule.every?).ok()?;
-        let Some(w) = plan.schedule.window else { return Some((since + every * 3).with_timezone(&Utc)) };
-        let at = opens(w, since + every) + every * 2;
+        let due = opens(since + every);
+        let at = due + every * 2;
         // the last chance to run was before the window closed; allow for one after it reopens
-        if w.contains(at.time()) { at } else { opens(w, at) + every }
+        (due, if closed(at) { opens(at) + every } else { at })
     };
+    let (mut at, mut online_since, mut left) = (limit, due, CATCH_UP);
+    for (gone, back) in absences.iter().map(|(a, b)| (a.with_timezone(&Local), b.with_timezone(&Local))) {
+        if back <= due {
+            continue;
+        }
+        if gone >= at {
+            break;
+        }
+        left = (left - (gone - online_since).max(TimeDelta::zero())).max(TimeDelta::zero());
+        online_since = opens(back);
+        let caught_up = online_since + left;
+        at = limit.max(if closed(caught_up) { opens(caught_up) + left } else { caught_up });
+    }
     Some(at.with_timezone(&Utc))
 }
 
@@ -65,11 +93,16 @@ fn opens(w: TimeWindow, t: DateTime<Local>) -> DateTime<Local> {
     local(start).or_else(|| local(start + TimeDelta::hours(1))).unwrap_or(t)
 }
 
-/// Is an enabled Plan of the Node overdue? Counted from its last success, but not from before it
-/// got its current schedule and target ([`Db::plan_since`]).
-pub fn is_overdue(db: &Db, n: &NodeRow, plan: &Plan, last_success: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+/// Was an enabled Plan overdue when the Node was last contacted? Counted from its last success, but
+/// not from before it got its current schedule and target ([`Db::plan_since`]).
+///
+/// While a Node is offline nothing changes: a Plan can't run then, and whether it did run before is
+/// unknown. If the Node stays away, "unreachable" reports it.
+pub fn is_overdue(db: &Db, n: &NodeRow, plan: &Plan, last_success: Option<DateTime<Utc>>) -> bool {
     let since = last_success.max(db.plan_since(&n.id, &plan.name).ok().flatten()).or(n.paired_at);
-    plan.enabled && since.and_then(|t| overdue_at(plan, t)).is_some_and(|t| now > t)
+    let (true, Some(contact), Some(since)) = (plan.enabled, n.last_contact, since) else { return false };
+    let overdue = |absences: &[_]| overdue_at(plan, since, absences).is_some_and(|t| contact > t);
+    overdue(&[]) && overdue(&db.absences(&n.id).unwrap_or_default())
 }
 
 fn human(d: TimeDelta) -> String {
@@ -137,7 +170,7 @@ pub async fn evaluate(st: &State) {
                 });
             }
             let last_success = ps.and_then(|x| x.last_success);
-            if is_overdue(&st.db, n, p, last_success, now) {
+            if is_overdue(&st.db, n, p, last_success) {
                 let last = last_success.map(|t| t.with_timezone(&Local).format("%m-%d %H:%M").to_string());
                 want.push(Want {
                     key: format!("overdue:{}:{}", n.id, p.name),
@@ -332,7 +365,7 @@ mod tests {
     fn cron_plans_are_overdue_after_a_missed_slot() {
         let due = |cron: &str, since| {
             let p = plan(&format!(r#"{{"name":"p","source":"s","target":"t","schedule":{{"cron":"{cron}"}}}}"#));
-            overdue_at(&p, since).unwrap()
+            overdue_at(&p, since, &[]).unwrap()
         };
         // regular schedules: 1.5 intervals after the run
         assert_eq!(due("0 1 * * *", at(8, 1, 0)), at(9, 13, 0));
@@ -351,7 +384,7 @@ mod tests {
     fn interval_plans_are_overdue_after_three_intervals() {
         let due = |schedule: &str, since| {
             let p = plan(&format!(r#"{{"name":"p","source":"s","target":"t","schedule":{{{schedule}}}}}"#));
-            overdue_at(&p, since).unwrap()
+            overdue_at(&p, since, &[]).unwrap()
         };
         assert_eq!(due(r#""every":"24h""#, at(8, 10, 0)), at(11, 10, 0));
         let hourly = r#""every":"1h","window":"08:00-23:00""#;
@@ -359,5 +392,31 @@ mod tests {
         assert_eq!(due(hourly, at(8, 22, 30)), at(9, 10, 0), "closed until 8, then two more intervals");
         assert_eq!(due(hourly, at(8, 21, 0)), at(9, 9, 0), "not while the window is closed");
         assert_eq!(due(r#""every":"24h","window":"22:00-06:00""#, at(8, 23, 0)), at(11, 23, 0));
+    }
+
+    #[test]
+    fn plans_get_time_to_catch_up_after_an_absence() {
+        let p = plan(r#"{"name":"p","source":"s","target":"t","schedule":{"every":"24h"}}"#);
+        // last success on the 8th at 10:00, so due on the 9th and overdue on the 11th
+        let due = |absences: &[_]| overdue_at(&p, at(8, 10, 0), absences).unwrap();
+        let limit = at(11, 10, 0);
+        assert_eq!(due(&[(at(8, 12, 0), at(9, 9, 0))]), limit, "back before the backup was due");
+        assert_eq!(due(&[(at(8, 12, 0), at(10, 9, 0))]), limit, "back with plenty of time left");
+        assert_eq!(due(&[(at(8, 12, 0), at(14, 9, 0))]), at(14, 12, 0), "back after the limit");
+        assert_eq!(due(&[(at(8, 12, 0), at(11, 9, 0))]), at(11, 12, 0), "back shortly before the limit");
+        assert_eq!(due(&[(at(12, 0, 0), at(14, 9, 0))]), limit, "was overdue before it went offline");
+        assert_eq!(due(&[(at(10, 10, 0), at(14, 9, 0))]), at(14, 9, 0), "had its chance before");
+        // online for an hour a day: the hours add up
+        let daily = [(at(8, 12, 0), at(12, 9, 0)), (at(12, 10, 0), at(13, 9, 0)), (at(13, 10, 0), at(14, 9, 0))];
+        assert_eq!(due(&daily), at(14, 10, 0));
+    }
+
+    #[test]
+    fn catching_up_waits_for_the_window_too() {
+        let json = r#"{"name":"p","source":"s","target":"t","schedule":{"every":"1h","window":"08:00-23:00"}}"#;
+        let due = |back| overdue_at(&plan(json), at(8, 10, 0), &[(at(8, 10, 5), back)]).unwrap();
+        assert_eq!(due(at(10, 9, 0)), at(10, 12, 0));
+        assert_eq!(due(at(10, 2, 0)), at(10, 11, 0), "closed until 8");
+        assert_eq!(due(at(10, 22, 0)), at(11, 11, 0), "closes before the time is up");
     }
 }
