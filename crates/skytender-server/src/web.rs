@@ -46,6 +46,10 @@ pub fn router(st: State) -> Router {
         .route("/nodes/{id}/maintenance/{target}/{kind}/run", post(maintenance_run))
         .route("/nodes/{id}/jobs/{job}/cancel", post(job_cancel))
         .route("/nodes/{id}/targets/{target}/snapshots", get(snapshots_page))
+        .route("/nodes/{id}/targets/{target}/leftover/delete", post(leftover_delete))
+        .route("/p/nodes/{id}/targets/{target}/leftover/delete", get(leftover_delete_dialog))
+        .route("/p/nodes/{id}/targets/{target}/leftover/delete/backups", get(leftover_delete_backups))
+        .route("/p/nodes/{id}/targets/{target}/leftover/delete/space", get(leftover_delete_space))
         .route("/nodes/{id}/targets/{target}/snapshots/{snap}", get(browse_page))
         .route("/nodes/{id}/targets/{target}/snapshots/{snap}/restore", post(restore_submit))
         .route("/nodes/{id}/sources/new", get(source_new).post(source_create))
@@ -136,6 +140,18 @@ fn back(path: &str, ok: Option<&str>, err: Option<&str>) -> Response {
 struct Flash {
     msg: Option<String>,
     err: Option<String>,
+    /// Target whose snapshots `msg` links to (node page only, see [`with_snapshots_link`]).
+    kept: Option<String>,
+}
+
+/// Adds a link to the snapshots on `target` to the message that `path` (a redirect to the node
+/// page by [`back`]) shows.
+fn with_snapshots_link(mut r: Response, target: &str) -> Response {
+    let to = r.headers().get(header::LOCATION).and_then(|l| l.to_str().ok());
+    if let Some(to) = to.and_then(|l| HeaderValue::from_str(&format!("{l}&kept={}", enc(target))).ok()) {
+        r.headers_mut().insert(header::LOCATION, to);
+    }
+    r
 }
 
 fn cookie_token(h: &HeaderMap) -> Option<String> {
@@ -643,6 +659,12 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
 /// Plan name from the key of a [`JobKind::Delete`] job (`delete:<plan>`).
 fn deleted_plan(key: &str) -> &str {
     key.strip_prefix("delete:").unwrap_or(key)
+}
+
+/// Is the node deleting the plan's backups on the target right now?
+fn being_deleted(n: &NodeRow, plan: &str, target: &str) -> bool {
+    let mut running = n.status.iter().flat_map(|s| &s.agent.running);
+    running.any(|r| r.kind == JobKind::Delete && deleted_plan(&r.plan) == plan && r.target == target)
 }
 
 fn stop_note(kind: JobKind) -> &'static str {
@@ -1153,6 +1175,14 @@ struct NodeTpl {
     events: String,
 }
 
+impl NodeTpl {
+    /// Where the message's link to kept backups leads.
+    fn kept_href(&self) -> Option<String> {
+        let t = self.flash.kept.as_deref()?;
+        Some(format!("/nodes/{}/targets/{}/snapshots", self.node.id, enc(t)))
+    }
+}
+
 #[derive(Template)]
 #[template(path = "source_form.html")]
 struct SourceFormTpl {
@@ -1190,6 +1220,8 @@ struct PlanFormTpl {
     f: PlanForm,
     /// What saving would do to existing backups; asks to confirm it (empty: nothing to ask).
     confirm: String,
+    /// The new plan takes over the backups of a deleted one; says what that means.
+    takes_over: String,
 }
 
 /// Target, number of plans, hint about the remote (empty = fine), maintenance
@@ -2037,12 +2069,40 @@ fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -
         selected_target,
         more_bandwidth,
         confirm: String::new(),
+        takes_over: String::new(),
         f,
     })
 }
 
-async fn plan_new(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+/// Prefills the form for a new plan ("Create plan again" on the snapshots page).
+#[derive(Deserialize, Default)]
+struct PlanNewQuery {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    target: String,
+    /// Empty: no source has the folders of the plan's backups.
+    #[serde(default)]
+    source: String,
+}
+
+async fn plan_new(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<PlanNewQuery>) -> WebResult {
     let n = load_node(&st, &id)?;
+    let takes_over = if q.name.is_empty() || st.db.plans(&id)?.iter().any(|p| p.name == q.name) {
+        String::new()
+    } else {
+        let source = if q.source.is_empty() {
+            " No source on this node has exactly the folders of these backups: choose the source yourself."
+        } else {
+            ""
+        };
+        format!(
+            "With this name and target, the plan takes over the backups that {} left on {}. The retention below then \
+             applies to them too: the next “Clean up old snapshots” removes those it doesn't keep. With 0 in all four \
+             fields nothing is removed.{source}",
+            q.name, q.target
+        )
+    };
     let r = Retention::default();
     let f = PlanForm {
         kind: "cron".into(),
@@ -2053,9 +2113,12 @@ async fn plan_new(AxState(st): AxState<State>, Path(id): Path<String>) -> WebRes
         keep_monthly: r.monthly,
         keep_yearly: r.yearly,
         enabled: Some("on".into()),
+        name: q.name,
+        target: q.target,
+        source: q.source,
         ..Default::default()
     };
-    html(plan_tpl(&st, &n, "", String::new(), f)?)
+    html(PlanFormTpl { takes_over, ..plan_tpl(&st, &n, "", String::new(), f)? })
 }
 
 async fn plan_edit(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
@@ -2097,28 +2160,35 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
     {
         let confirm = format!(
             "{} may have backups under this name on {}. They keep the old name: they can still be restored, but no \
-             retention applies to them any more, so they stay until you delete them (the dialog for deleting a plan \
-             on {} offers them). {} starts with a first backup of its own.",
+             retention applies to them any more, so they stay until you delete them (see “Maintenance & Snapshots”, {}). \
+             {} starts with a first backup of its own.",
             old.name, old.target, old.target, plan.name
         );
         return html(PlanFormTpl { confirm, ..plan_tpl(&st, &n, &original, String::new(), f)? });
     }
     let mut done = format!("Plan {} saved", plan.name);
+    let mut kept = None;
     if let Some(old) = old.as_ref().filter(|p| p.target != plan.target)
         && may_have_backups(&st, &n, old)?
     {
         st.db.keep_target(&id, &old.target)?;
         done.push_str(&format!(". {}", kept_text(&old.target)));
+        kept = Some(&old.target);
     }
     st.db.save_plan(&id, old.as_ref(), &plan)?;
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
-    Ok(back(&format!("/nodes/{id}"), Some(&done), None))
+    let r = back(&format!("/nodes/{id}"), Some(&done), None);
+    Ok(match kept {
+        Some(t) => with_snapshots_link(r, t),
+        None => r,
+    })
 }
 
-/// What happens to backups whose plan was deleted or moved to another target.
+/// What happens to backups whose plan was deleted or moved to another target. The message gets a
+/// link to them ([`with_snapshots_link`]).
 fn kept_text(target: &str) -> String {
-    format!("Its backups on {target} are kept, see “Maintenance & Snapshots”.")
+    format!("Its backups on {target} are kept.")
 }
 
 /// The "Delete plan" dialog. It opens at once and loads what it says about the backups
@@ -2132,13 +2202,16 @@ struct PlanDeleteTpl {
     target: String,
 }
 
-/// The choice "also delete the backups", with everything known about them.
+/// The choice "also delete the backups", with everything known about them. Also the content of
+/// the dialog that deletes the backups of a plan that is gone ([`leftover_delete_dialog`]).
 #[derive(Template)]
 #[template(path = "plan_delete_backups.html")]
 struct PlanDeleteBackupsTpl {
-    node_id: String,
     node_name: String,
-    plan: String,
+    /// The plan no longer exists: there is nothing to choose, and `source` is empty.
+    gone: bool,
+    /// Where "Space freed" comes from.
+    space_url: String,
     /// Why the backups can't be deleted (then nothing else is shown).
     unavailable: String,
     repository: String,
@@ -2157,10 +2230,12 @@ struct PlanDeleteBackupsTpl {
     /// Snapshots of plans that are gone; can be deleted along with the plan's own.
     leftovers: Vec<Leftover>,
     /// Plans of all snapshots here that no current plan on this target stands for: the leftovers,
-    /// plans that have moved to another target, and "" for snapshots without a plan.
+    /// plans that have moved to another target, and "" for snapshots without a plan. Without those
+    /// that are being deleted already.
     orphans: Vec<String>,
     source: String,
-    /// Plans that back up the same source to another target: plan, target, last success.
+    /// Plans that back up the same source to another target (`gone`: that back up these folders
+    /// to any target): plan, target, last success.
     copies: Vec<(String, String, When)>,
     /// A backup of the plan is running; it is stopped first.
     running: bool,
@@ -2212,10 +2287,25 @@ async fn plan_delete_dialog(AxState(st): AxState<State>, Path((id, name)): Path<
     html(PlanDeleteTpl { node_id: id, plan: name, target: p.target })
 }
 
+/// Whose backups the dialog is about.
+#[derive(Clone, Copy)]
+enum BackupsOf<'a> {
+    Plan(&'a Plan),
+    /// A plan that no longer exists.
+    Gone {
+        plan: &'a str,
+        target: &'a str,
+    },
+}
+
 /// What the dialog says about the plan's backups.
-fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]) -> PlanDeleteBackupsTpl {
+fn delete_backups_view(st: &State, n: &NodeRow, of: BackupsOf, snaps: &[SnapshotInfo]) -> PlanDeleteBackupsTpl {
+    let (plan, target) = match of {
+        BackupsOf::Plan(p) => (p.name.as_str(), p.target.as_str()),
+        BackupsOf::Gone { plan, target } => (plan, target),
+    };
     let status = n.status.as_ref();
-    let (mine, rest): (Vec<_>, Vec<_>) = snaps.iter().partition(|s| s.plan() == Some(p.name.as_str()));
+    let (mine, rest): (Vec<_>, Vec<_>) = snaps.iter().partition(|s| s.plan() == Some(plan));
     let newest = mine.iter().max_by_key(|s| s.time);
     let oldest = mine.iter().min_by_key(|s| s.time);
     let summary = newest.and_then(|s| s.summary.as_ref());
@@ -2224,29 +2314,46 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
     paths.dedup();
     let plans: Vec<String> = plan_defs(st, n).into_iter().map(|p| p.name).collect();
     let leftovers = leftovers(&rest, &plans, &paths);
-    let here: Vec<String> = plan_defs(st, n).into_iter().filter(|o| o.target == p.target).map(|o| o.name).collect();
-    let mut orphans: Vec<String> =
-        rest.iter().map(|s| s.plan().unwrap_or_default().to_string()).filter(|o| !here.contains(o)).collect();
+    let here: Vec<String> = plan_defs(st, n).into_iter().filter(|o| o.target == target).map(|o| o.name).collect();
+    let mut orphans: Vec<String> = rest
+        .iter()
+        .map(|s| s.plan().unwrap_or_default().to_string())
+        .filter(|o| !here.contains(o) && !being_deleted(n, o, target))
+        .collect();
     orphans.sort();
     orphans.dedup();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
     for s in rest.iter().filter(|s| !leftovers.iter().any(|l| s.plan() == Some(l.plan.as_str()))) {
         *others.entry(s.plan().unwrap_or("no plan").to_string()).or_default() += 1;
     }
+    let covering: Vec<String> = st
+        .db
+        .sources(&n.id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| paths.iter().all(|p| s.paths.contains(p)))
+        .map(|s| s.name)
+        .collect();
     let copies = plan_defs(st, n)
         .into_iter()
-        .filter(|o| o.name != p.name && o.source == p.source && o.target != p.target)
+        .filter(|o| match of {
+            BackupsOf::Plan(p) => o.name != p.name && o.source == p.source && o.target != p.target,
+            BackupsOf::Gone { .. } => covering.contains(&o.source),
+        })
         .filter_map(|o| {
             let last = status?.agent.plans.iter().find(|x| x.name == o.name)?.last_success?;
             Some((o.name, o.target, When::at(Some(last))))
         })
         .collect();
     PlanDeleteBackupsTpl {
-        node_id: n.id.clone(),
         node_name: n.display_name().to_string(),
-        plan: p.name.clone(),
-        unavailable: if mine.is_empty() { format!("There are none on {}.", p.target) } else { String::new() },
-        repository: st.db.target(&p.target).ok().flatten().map(|t| t.repository(&n.id)).unwrap_or_default(),
+        gone: matches!(of, BackupsOf::Gone { .. }),
+        space_url: match of {
+            BackupsOf::Plan(_) => format!("/p/nodes/{}/plans/{}/delete/space", n.id, enc(plan)),
+            BackupsOf::Gone { .. } => leftover_url(&n.id, target, "/space", plan),
+        },
+        unavailable: if mine.is_empty() { format!("There are none on {target}.") } else { String::new() },
+        repository: st.db.target(target).ok().flatten().map(|t| t.repository(&n.id)).unwrap_or_default(),
         count: mine.len(),
         oldest: oldest.map(|s| snapshot_day(s.time)).unwrap_or_default(),
         newest: newest.map(|s| snapshot_day(s.time)).unwrap_or_default(),
@@ -2257,42 +2364,58 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
         others: others.into_iter().collect(),
         leftovers,
         orphans,
-        source: p.source.clone(),
+        source: match of {
+            BackupsOf::Plan(p) => p.source.clone(),
+            BackupsOf::Gone { .. } => String::new(),
+        },
         copies,
-        running: status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name)),
+        running: status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == plan)),
     }
+}
+
+/// [`delete_backups_view`] of the snapshots that are on the target now.
+async fn delete_backups_live(st: &State, n: &NodeRow, of: BackupsOf<'_>) -> PlanDeleteBackupsTpl {
+    let target = match of {
+        BackupsOf::Plan(p) => &p.target,
+        BackupsOf::Gone { target, .. } => target,
+    };
+    let (snaps, unavailable) = if !n.status.as_ref().is_some_and(|s| s.deletes_backups) {
+        (vec![], format!("The agent on {} can't do this yet – update Skytender there first.", n.display_name()))
+    } else {
+        match agents::snapshots(st, n, target).await {
+            Ok(s) => (s, String::new()),
+            Err(e) => (vec![], format!("{} couldn't list them: {e:#}", n.display_name())),
+        }
+    };
+    let mut t = delete_backups_view(st, n, of, &snaps);
+    if !unavailable.is_empty() {
+        t.unavailable = unavailable;
+    }
+    t
 }
 
 async fn plan_delete_backups(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
     let n = load_node(&st, &id)?;
     let p = plan_defs(&st, &n).into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
-    let (snaps, unavailable) = if !n.status.as_ref().is_some_and(|s| s.deletes_backups) {
-        (vec![], format!("The agent on {} can't do this yet – update Skytender there first.", n.display_name()))
-    } else {
-        match agents::snapshots(&st, &n, &p.target).await {
-            Ok(s) => (s, String::new()),
-            Err(e) => (vec![], format!("{} couldn't list them: {e:#}", n.display_name())),
-        }
-    };
-    let mut t = delete_backups_view(&st, &n, &p, &snaps);
-    if !unavailable.is_empty() {
-        t.unavailable = unavailable;
-    }
-    html(t)
+    html(delete_backups_live(&st, &n, BackupsOf::Plan(&p)).await)
 }
 
 /// "Space freed" in the dialog: what restic says after a dry run.
 async fn plan_delete_space(AxState(st): AxState<State>, Path((id, name)): Path<(String, String)>) -> WebResult {
     let n = load_node(&st, &id)?;
     let p = plan_defs(&st, &n).into_iter().find(|p| p.name == name).ok_or_else(|| WebError("Unknown plan".into()))?;
-    Ok(Html(match agents::reclaimable(&st, &n, &p.target, &name).await {
+    Ok(space(&st, &n, &p.target, &name).await)
+}
+
+async fn space(st: &State, n: &NodeRow, target: &str, plan: &str) -> Response {
+    Html(match agents::reclaimable(st, n, target, plan).await {
         Ok(r) => space_text(&r),
         Err(e) => {
-            tracing::warn!(node = %n.display_name(), plan = %name, "working out the space to free: {e:#}");
+            tracing::warn!(node = %n.display_name(), %plan, "working out the space to free: {e:#}");
             "couldn't be determined".into()
         }
     })
-    .into_response())
+    .into_response()
 }
 
 fn space_text(r: &Reclaimable) -> String {
@@ -2348,17 +2471,11 @@ async fn plan_delete(
     let f = PlanDeleteForm::from_fields(fields);
     let htmx = headers.contains_key("hx-request");
     let path = format!("/nodes/{id}");
-    let refuse = |msg: &str| {
-        if !htmx {
-            return back(&path, None, Some(msg));
-        }
-        let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
-        Html(msg).into_response()
-    };
+    let refuse = |msg: &str| refuse(htmx, &path, msg);
+    let mut kept = None;
     let done = if f.backups == "delete" {
-        if !auth::verify_password(&f.password, &st.db.setting("admin_hash")?.unwrap_or_default()) {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            return Ok(refuse("Wrong password – nothing was deleted."));
+        if !password_ok(&st, &f.password).await? {
+            return Ok(refuse(WRONG_PASSWORD));
         }
         let n = load_node(&st, &id)?;
         let plans = plan_defs(&st, &n);
@@ -2379,32 +2496,17 @@ async fn plan_delete(
             return Ok(refuse(&format!("Nothing was deleted, {} didn't accept it: {e:#}", n.display_name())));
         }
         tracing::warn!(node = %n.display_name(), plan = %name, target = %p.target, "plan deleted with all its backups");
-        let (mut also, mut failed) = (vec![], vec![]);
-        for l in &f.leftovers {
-            match agents::delete_backups(&st, &n, &p.target, l).await {
-                Ok(_) => {
-                    tracing::warn!(node = %n.display_name(), plan = %l, target = %p.target, "leftover backups deleted too");
-                    also.push(l.as_str());
-                }
-                Err(e) => {
-                    tracing::error!(node = %n.display_name(), plan = %l, "deleting leftover backups: {e:#}");
-                    failed.push(l.as_str());
-                }
-            }
-        }
-        // Is anything left on the target that no plan stands for?
-        if f.orphans.iter().any(|o| !also.contains(&o.as_str())) {
-            st.db.keep_target(&id, &p.target)?;
-        } else {
-            st.db.unkeep_target(&id, &p.target)?;
-        }
+        let (also, failed) = delete_leftovers(&st, &n, &p.target, &f.leftovers).await;
+        keep_or_release(&st, &n, &p.target, &f.orphans, &also)?;
         deleted_text(&name, &p.target, &also, &failed)
     } else {
         let n = load_node(&st, &id)?;
         match plan_defs(&st, &n).into_iter().find(|p| p.name == name) {
             Some(p) if may_have_backups(&st, &n, &p)? => {
                 st.db.keep_target(&id, &p.target)?;
-                format!("Plan {name} deleted. {}", kept_text(&p.target))
+                let text = format!("Plan {name} deleted. {}", kept_text(&p.target));
+                kept = Some(p.target);
+                text
             }
             _ => format!("Plan {name} deleted"),
         }
@@ -2413,11 +2515,180 @@ async fn plan_delete(
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
     let mut r = back(&path, Some(&done), None);
-    if htmx && let Some(to) = r.headers_mut().remove(header::LOCATION) {
+    if let Some(t) = &kept {
+        r = with_snapshots_link(r, t);
+    }
+    Ok(if htmx { hx_redirect(r) } else { r })
+}
+
+const WRONG_PASSWORD: &str = "Wrong password – nothing was deleted.";
+
+/// Checks the admin password; a wrong one takes a second.
+async fn password_ok(st: &State, password: &str) -> WebResult<bool> {
+    let ok = auth::verify_password(password, &st.db.setting("admin_hash")?.unwrap_or_default());
+    if !ok {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    Ok(ok)
+}
+
+/// Why nothing was deleted: a text for the open dialog (htmx), or a message on the page `path`.
+fn refuse(htmx: bool, path: &str, msg: &str) -> Response {
+    if !htmx {
+        return back(path, None, Some(msg));
+    }
+    let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
+    Html(msg).into_response()
+}
+
+/// Turns a redirect into one that htmx follows with the whole page.
+fn hx_redirect(mut r: Response) -> Response {
+    if let Some(to) = r.headers_mut().remove(header::LOCATION) {
         r = StatusCode::OK.into_response();
         r.headers_mut().insert("HX-Redirect", to);
     }
-    Ok(r)
+    r
+}
+
+/// Has the node delete the backups of `plans`, which no longer exist. Returns the plans where it
+/// accepted that, and those where it didn't.
+async fn delete_leftovers<'a>(
+    st: &State,
+    n: &NodeRow,
+    target: &str,
+    plans: &'a [String],
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let (mut accepted, mut failed) = (vec![], vec![]);
+    for l in plans {
+        match agents::delete_backups(st, n, target, l).await {
+            Ok(_) => {
+                tracing::warn!(node = %n.display_name(), plan = %l, %target, "leftover backups deleted too");
+                accepted.push(l.as_str());
+            }
+            Err(e) => {
+                tracing::error!(node = %n.display_name(), plan = %l, "deleting leftover backups: {e:#}");
+                failed.push(l.as_str());
+            }
+        }
+    }
+    (accepted, failed)
+}
+
+/// After a deletion: keeps the target on the node if anything is left there that no plan stands
+/// for; else only a plan that uses it does. `orphans`: see [`PlanDeleteBackupsTpl::orphans`]; `deleted`:
+/// those that were deleted too.
+fn keep_or_release(st: &State, n: &NodeRow, target: &str, orphans: &[String], deleted: &[&str]) -> anyhow::Result<()> {
+    if orphans.iter().any(|o| !deleted.contains(&o.as_str())) {
+        st.db.keep_target(&n.id, target)?;
+    } else {
+        st.db.unkeep_target(&n.id, target)?;
+    }
+    Ok(())
+}
+
+// Backups of plans that no longer exist ("Backups without a plan" on the snapshots page). The
+// plan's name is a parameter, not part of the path: names were less restricted in the past.
+
+#[derive(Deserialize)]
+struct LeftoverQuery {
+    plan: String,
+}
+
+/// Address of the dialog that deletes a gone plan's backups, or of a part of it.
+fn leftover_url(node: &str, target: &str, part: &str, plan: &str) -> String {
+    format!("/p/nodes/{node}/targets/{}/leftover/delete{part}?plan={}", enc(target), enc(plan))
+}
+
+/// The dialog "Delete the backups of …". Like [`PlanDeleteTpl`], it opens at once and loads the rest.
+#[derive(Template)]
+#[template(path = "leftover_delete.html")]
+struct LeftoverDeleteTpl {
+    node_id: String,
+    plan: String,
+    target: String,
+    backups_url: String,
+}
+
+/// Is there a plan of that name, so that these aren't leftovers?
+fn plan_exists(st: &State, n: &NodeRow, plan: &str) -> bool {
+    plan_defs(st, n).iter().any(|p| p.name == plan)
+}
+
+async fn leftover_delete_dialog(
+    AxState(st): AxState<State>,
+    Path((id, target)): Path<(String, String)>,
+    Query(q): Query<LeftoverQuery>,
+) -> WebResult {
+    load_node(&st, &id)?;
+    let backups_url = leftover_url(&id, &target, "/backups", &q.plan);
+    html(LeftoverDeleteTpl { node_id: id, plan: q.plan, target, backups_url })
+}
+
+async fn leftover_delete_backups(
+    AxState(st): AxState<State>,
+    Path((id, target)): Path<(String, String)>,
+    Query(q): Query<LeftoverQuery>,
+) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let of = BackupsOf::Gone { plan: &q.plan, target: &target };
+    if plan_exists(&st, &n, &q.plan) {
+        let unavailable = format!("There is a plan {} again. Delete its backups together with the plan.", q.plan);
+        return html(PlanDeleteBackupsTpl { unavailable, ..delete_backups_view(&st, &n, of, &[]) });
+    }
+    html(delete_backups_live(&st, &n, of).await)
+}
+
+async fn leftover_delete_space(
+    AxState(st): AxState<State>,
+    Path((id, target)): Path<(String, String)>,
+    Query(q): Query<LeftoverQuery>,
+) -> WebResult {
+    let n = load_node(&st, &id)?;
+    Ok(space(&st, &n, &target, &q.plan).await)
+}
+
+/// Deletes the backups of a plan that no longer exists, and of others the user has ticked. Answers
+/// like [`plan_delete`].
+async fn leftover_delete(
+    AxState(st): AxState<State>,
+    Path((id, target)): Path<(String, String)>,
+    headers: HeaderMap,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> WebResult {
+    let f = PlanDeleteForm::from_fields(fields);
+    let htmx = headers.contains_key("hx-request");
+    let page = format!("/nodes/{id}");
+    let refuse = |msg: &str| refuse(htmx, &page, msg);
+    if !password_ok(&st, &f.password).await? {
+        return Ok(refuse(WRONG_PASSWORD));
+    }
+    let n = load_node(&st, &id)?;
+    // the plan itself comes first (a hidden field), then the ticked ones
+    let Some(first) = f.leftovers.first() else {
+        return Ok(refuse("No plan given – nothing was deleted."));
+    };
+    if let Some(l) = f.leftovers.iter().find(|l| plan_exists(&st, &n, l)) {
+        return Ok(refuse(&format!("There is a plan {l} again – nothing was deleted. Reload the page.")));
+    }
+    if let Err(e) = agents::delete_backups(&st, &n, &target, first).await {
+        return Ok(refuse(&format!("Nothing was deleted, {} didn't accept it: {e:#}", n.display_name())));
+    }
+    tracing::warn!(node = %n.display_name(), plan = %first, %target, "all backups of a plan that is gone deleted");
+    let (also, failed) = delete_leftovers(&st, &n, &target, &f.leftovers[1..]).await;
+    keep_or_release(&st, &n, &target, &f.orphans, &also)?;
+    st.db.bump_rev(&id)?;
+    st.poke.notify_one();
+    let r = back(&page, Some(&leftovers_deleted_text(first, &target, &also, &failed)), None);
+    Ok(if htmx { hx_redirect(r) } else { r })
+}
+
+fn leftovers_deleted_text(plan: &str, target: &str, also: &[&str], failed: &[&str]) -> String {
+    let plans = [&[plan], also].concat().join(", ");
+    let mut t = format!("The backups of {plans} on {target} are being removed, see “Recent runs”.");
+    if !failed.is_empty() {
+        t.push_str(&format!(" The node didn't accept deleting those of {}.", failed.join(", ")));
+    }
+    t
 }
 
 /// The message once a plan is gone: `also`/`failed` are the plans whose leftover backups are
@@ -2626,7 +2897,7 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
             })
         }
     };
-    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err }, targets, rclone })
+    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err, kept: None }, targets, rclone })
 }
 
 /// The central rclone.conf in plain text (with the current tokens) for the edit switch on
@@ -3025,9 +3296,75 @@ struct SnapView {
     short_id: String,
     time: When,
     plan: String,
+    /// No current plan here stands for it (see [`OrphanView`]).
+    orphan: bool,
     paths: Vec<String>,
     size: String,
     files: String,
+}
+
+/// Snapshots on a target that no retention covers any more: their plan is gone, or backs up to
+/// another target now.
+#[derive(Debug, PartialEq)]
+struct OrphanView {
+    plan: String,
+    count: usize,
+    /// Local date and time of the oldest and the newest snapshot.
+    oldest: String,
+    newest: String,
+    paths: Vec<String>,
+    /// Where the plan backs up to now (empty: it's gone). Its old backups can't be deleted or
+    /// taken over: for the agent they belong to the plan.
+    moved_to: String,
+    delete_url: String,
+    /// The form for a new plan that takes the backups over.
+    create_url: String,
+    /// They are being deleted right now.
+    deleting: bool,
+}
+
+/// [`OrphanView`]s among the snapshots on `target`, by plan name. Snapshots without a plan tag
+/// weren't made by Skytender and don't count.
+fn orphan_views(st: &State, n: &NodeRow, target: &str, snaps: &[SnapshotInfo]) -> Vec<OrphanView> {
+    let plans = plan_defs(st, n);
+    let sources = st.db.sources(&n.id).unwrap_or_default();
+    let mut by_plan: BTreeMap<&str, Vec<&SnapshotInfo>> = BTreeMap::new();
+    for s in snaps {
+        if let Some(p) = s.plan().filter(|p| !plans.iter().any(|x| x.name == *p && x.target == target)) {
+            by_plan.entry(p).or_default().push(s);
+        }
+    }
+    let sorted = |v: &[String]| {
+        let mut v = v.to_vec();
+        v.sort();
+        v
+    };
+    by_plan
+        .into_iter()
+        .map(|(plan, v)| {
+            let newest = v.iter().max_by_key(|s| s.time);
+            let folders = newest.map(|s| sorted(&s.paths)).unwrap_or_default();
+            let source = sources.iter().find(|s| sorted(&s.paths) == folders);
+            let mut paths: Vec<String> = v.iter().flat_map(|s| s.paths.clone()).collect();
+            paths.sort();
+            paths.dedup();
+            let mut create_url = format!("/nodes/{}/plans/new?name={}&target={}", n.id, enc(plan), enc(target));
+            if let Some(s) = source {
+                create_url.push_str(&format!("&source={}", enc(&s.name)));
+            }
+            OrphanView {
+                plan: plan.to_string(),
+                count: v.len(),
+                oldest: v.iter().map(|s| s.time).min().map(snapshot_day).unwrap_or_default(),
+                newest: newest.map(|s| snapshot_day(s.time)).unwrap_or_default(),
+                paths,
+                moved_to: plans.iter().find(|p| p.name == plan).map(|p| p.target.clone()).unwrap_or_default(),
+                delete_url: leftover_url(&n.id, target, "", plan),
+                create_url,
+                deleting: being_deleted(n, plan, target),
+            }
+        })
+        .collect()
 }
 
 #[derive(Template)]
@@ -3038,6 +3375,7 @@ struct SnapshotsTpl {
     node_name: String,
     target: String,
     err: String,
+    orphans: Vec<OrphanView>,
     snaps: Vec<SnapView>,
 }
 
@@ -3047,9 +3385,11 @@ async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(S
         Ok(s) => (s, String::new()),
         Err(e) => (vec![], format!("Couldn't fetch snapshots: {e:#}")),
     };
+    let orphans = orphan_views(&st, &n, &target, &snaps);
     let snaps = snaps
         .into_iter()
         .map(|s| SnapView {
+            orphan: orphans.iter().any(|o| s.plan() == Some(&o.plan)),
             plan: s.plan().unwrap_or("–").to_string(),
             time: When::at(Some(s.time)),
             size: s
@@ -3063,7 +3403,15 @@ async fn snapshots_page(AxState(st): AxState<State>, Path((id, target)): Path<(S
             paths: s.paths,
         })
         .collect();
-    html(SnapshotsTpl { nav: "dashboard", node_id: id, node_name: n.display_name().to_string(), target, err, snaps })
+    html(SnapshotsTpl {
+        nav: "dashboard",
+        node_id: id,
+        node_name: n.display_name().to_string(),
+        target,
+        err,
+        orphans,
+        snaps,
+    })
 }
 
 struct EntryView {
@@ -3536,8 +3884,7 @@ mod tests {
 
     #[test]
     fn rclone_conf_is_one_field_masked_until_edit() {
-        let tpl =
-            |rclone| TargetsTpl { nav: "targets", flash: Flash { msg: None, err: None }, targets: vec![], rclone };
+        let tpl = |rclone| TargetsTpl { nav: "targets", flash: Flash::default(), targets: vec![], rclone };
         // No central config: the field is editable right away, with file upload and no switch.
         let html = tpl(None).render().unwrap();
         assert_eq!(html.matches(r#"<textarea name="content""#).count(), 1, "{html}");
@@ -3756,9 +4103,9 @@ mod runs_tests {
 
     fn delete_dialog(count: usize) -> PlanDeleteBackupsTpl {
         PlanDeleteBackupsTpl {
-            node_id: "n1".into(),
             node_name: "nas".into(),
-            plan: "home".into(),
+            gone: false,
+            space_url: String::new(),
             unavailable: String::new(),
             repository: "rclone:pcloud:backup/n1".into(),
             count,

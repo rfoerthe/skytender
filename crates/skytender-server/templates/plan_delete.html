@@ -4,7 +4,7 @@
   <p>The plan stops running on the node. What should happen to its backups on <strong>{{ target }}</strong>?</p>
   <input type="hidden" name="target" value="{{ target }}">
   <label class="opt"><input type="radio" name="backups" value="keep" checked>
-    <span><strong>Keep the backups</strong><span class="sub">They stay in the repository and can still be restored from the node page. Nothing cleans them up any more.</span></span></label>
+    <span><strong>Keep the backups</strong><span class="sub">They stay in the repository and can be restored or deleted later, see “Maintenance &amp; Snapshots” on the node page. Nothing cleans them up any more.</span></span></label>
   <div hx-get="/p/nodes/{{ node_id }}/plans/{{ plan|urlencode_strict }}/delete/backups" hx-trigger="load" hx-target="this" hx-swap="outerHTML">
     <label class="opt off"><input type="radio" disabled>
       <span><strong>Delete the backups too</strong><span class="sub"><span class="spinner" aria-hidden="true"></span> Reading the backups on {{ target }}…</span></span></label>

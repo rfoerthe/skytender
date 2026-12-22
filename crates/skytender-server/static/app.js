@@ -43,7 +43,8 @@
 
   // ---------------------------------------------------------------- Toasts
   // Any .toast rendered into the page (flash messages after a redirect, htmx responses)
-  // moves into the #toasts stack. Successes fade out on their own; errors stay until closed.
+  // moves into the #toasts stack. Successes fade out on their own; errors, and
+  // messages with a link, stay until closed.
   const ICONS = { ok: 'check', warn: 'alert', err: 'alert' };
   const dismiss = (t) => { t.classList.add('leaving'); setTimeout(() => t.remove(), 200); };
   const adoptToasts = (root) => {
@@ -63,14 +64,14 @@
       t.append(msg, x);
       if (t.classList.contains('err')) t.setAttribute('role', 'alert');
       stack.append(t);
-      if (kind === 'ok') setTimeout(() => dismiss(t), 6000);
+      if (kind === 'ok' && !msg.querySelector('a')) setTimeout(() => dismiss(t), 6000);
     });
   };
   // Flash messages come in via ?msg=/?err=; drop them from the URL so a reload doesn't repeat them.
   const cleanUrl = () => {
     const u = new URL(location.href);
     if (!u.searchParams.has('msg') && !u.searchParams.has('err')) return;
-    u.searchParams.delete('msg'); u.searchParams.delete('err');
+    ['msg', 'err', 'kept'].forEach((k) => u.searchParams.delete(k));
     history.replaceState(null, '', u.pathname + (u.search || '') + u.hash);
   };
 
@@ -190,7 +191,8 @@
   }, true);
 
   // ---------------------------------------------------------------- Delete plan dialog
-  // button[data-plan-delete=URL] in the plans table loads the form from URL into
+  // button[data-plan-delete=URL] in the plans table (and, for the backups of plans that are
+  // gone, on the snapshots page) loads the form from URL into
   // dialog#plan-delete. The form itself is plain htmx: it fetches what it says about the
   // backups and posts to the server, which answers with an error text or a redirect.
   // Closing the dialog empties it (typed password included).

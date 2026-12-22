@@ -1,0 +1,12 @@
+<form class="gone" method="post" action="/nodes/{{ node_id }}/targets/{{ target|urlencode_strict }}/leftover/delete"
+  hx-post="/nodes/{{ node_id }}/targets/{{ target|urlencode_strict }}/leftover/delete" hx-target="find .del-err" hx-swap="innerHTML" hx-disabled-elt="find button.ok">
+  <h3><svg class="i"><use href="#i-alert"/></svg><span id="plan-delete-title">Delete the backups of {{ plan }}?</span></h3>
+  <p>The plan <strong>{{ plan }}</strong> no longer exists. All its snapshots on <strong>{{ target }}</strong> are removed for good. This can't be undone.</p>
+  <input type="hidden" name="leftover" value="{{ plan }}">
+  <div hx-get="{{ backups_url }}" hx-trigger="load" hx-target="this" hx-swap="outerHTML">
+    <p class="note"><span class="spinner" aria-hidden="true"></span><span>Reading the backups on {{ target }}…</span></p>
+  </div>
+  <div class="del-err" role="alert"></div>
+  <div class="row"><button type="button" class="secondary" data-dialog-close>Cancel</button>
+    <button class="ok danger solid">Delete backups</button></div>
+</form>

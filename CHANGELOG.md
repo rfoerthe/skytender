@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- **Backups without a plan:** the snapshots page of a target lists what deleted or renamed plans left
+  there, with number, period and folders, and marks these snapshots. “Delete backups” removes them
+  for good after showing what goes and asking for the admin password; until now that took a plan to
+  delete along with them. “Create plan again” opens the form for a new plan that takes them over, so
+  that retention applies to them again. After deleting or moving a plan whose backups are kept, the
+  message links to them. This only needs the new server.
 - **Alert when deleting backups fails for good:** once the agent has given up on “Delete backups”, the
   server raises an alert. It closes when the backups are deleted after all, when a plan of that name
   exists on the target again, or when the target is deleted. Needs the new agent.

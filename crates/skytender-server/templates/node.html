@@ -9,7 +9,8 @@
 </div>
 {% if paired %}<form method="post" action="/nodes/{{ node.id }}/poll"><button class="secondary"><svg class="i"><use href="#i-refresh"/></svg>Poll status now</button></form>{% endif %}
 </div>
-{% include "flash.html" %}
+{% if let (Some(m), Some(href)) = (flash.msg.as_ref(), self.kept_href()) %}<div class="toast ok" role="status">{{ m }} <a href="{{ href }}" data-loading="Loading the snapshots…">Show them</a></div>
+{% else %}{% include "flash.html" %}{% endif %}
 <div id="flash"></div>
 
 {% if !paired %}
