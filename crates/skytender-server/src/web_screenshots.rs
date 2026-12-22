@@ -549,6 +549,7 @@ fn render_screenshot_pages() {
             nav: "targets",
             original: "pcloud".into(),
             err: String::new(),
+            password_file: String::new(),
             f,
             remotes: remote_options(
                 &crate::rclone::remotes("[pcloud]\ntype = pcloud\n[kdrive]\ntype = kdrive\n"),

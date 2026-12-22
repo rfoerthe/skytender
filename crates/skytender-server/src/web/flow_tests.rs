@@ -412,3 +412,73 @@ async fn offline_node_is_not_overdue_until_it_had_time_to_catch_up() {
     f.st.db.delete_node("n1").unwrap();
     assert!(f.st.db.absences("n1").unwrap().is_empty());
 }
+
+/// A plan's saved bandwidth rules.
+fn rules(f: &Fixture, plan: &str) -> Value {
+    json!(f.st.db.plans("n1").unwrap().into_iter().find(|p| p.name == plan).unwrap().bandwidth)
+}
+
+#[tokio::test]
+async fn plan_form_keeps_bandwidth_settings_it_does_not_show() {
+    let f = setup();
+    let rule = |w: Option<&str>, up: Option<u32>, down: Option<u32>| json!({"window": w, "upload_kib": up, "download_kib": down});
+    let day = rule(Some("08:00-22:00"), Some(1000), Some(5000));
+    let night = rule(None, None, Some(9000));
+    let set = |r: Value| {
+        let mut p = plan("p", "a");
+        p["bandwidth"] = r;
+        f.put("plan", "p", p);
+    };
+    let save = async |bw: &str| {
+        f.post("/nodes/n1/plans/p", &format!("name=p&target=a&enabled=on&{PLAN_FORM}&{bw}")).await;
+        rules(&f, "p")
+    };
+
+    set(json!([day, night]));
+    let html = f.get("/nodes/n1/plans/p").await;
+    assert!(html.contains("<code>08:00-22:00: download limit 5000 KiB/s</code>"), "{html}");
+    assert!(html.contains("<code>otherwise: download limit 9000 KiB/s</code>"), "{html}");
+    let shown = "upload_kib=1000&bw_window=08:00-22:00";
+    assert_eq!(save(shown).await, json!([day, night]), "nothing changed");
+    let changed = rule(Some("09:00-17:00"), Some(500), Some(5000));
+    assert_eq!(save("upload_kib=500&bw_window=09:00-17:00").await, json!([changed, night]));
+    // also when the form comes back with an error, and when the plan is renamed
+    let (_, _, html) =
+        f.request("POST", "/nodes/n1/plans/p", &format!("name=p&target=a&{PLAN_FORM}&upload_kib=x")).await;
+    assert!(html.contains("is not a number") && html.contains("download limit 5000 KiB/s"), "{html}");
+    f.post("/nodes/n1/plans/p", &format!("name=q&target=a&{PLAN_FORM}&upload_kib=500&bw_window=09:00-17:00")).await;
+    assert_eq!(rules(&f, "q"), json!([changed, night]));
+
+    // removed on request only
+    set(json!([day, night]));
+    let only = rule(Some("08:00-22:00"), Some(1000), None);
+    assert_eq!(save(&format!("{shown}&drop_more_bandwidth=on")).await, json!([only]));
+    assert!(!f.get("/nodes/n1/plans/p").await.contains("drop_more_bandwidth"));
+    assert_eq!(save("upload_kib=&bw_window=").await, json!([]));
+
+    // a window without a limit, and "always unlimited" in front of other rules
+    let free = rule(Some("22:00-06:00"), None, None);
+    set(json!([free, day]));
+    assert_eq!(save("upload_kib=&bw_window=22:00-06:00").await, json!([free, day]));
+    assert!(
+        f.get("/nodes/n1/plans/p").await.contains("08:00-22:00: upload limit 1000 KiB/s, download limit 5000 KiB/s")
+    );
+    set(json!([rule(None, None, None), day]));
+    assert_eq!(save("upload_kib=&bw_window=").await, json!([rule(None, None, None), day]));
+}
+
+#[tokio::test]
+async fn target_form_keeps_the_password_file() {
+    let f = setup();
+    let mut t = f.st.db.target("a").unwrap().unwrap();
+    t.password_file = Some("/etc/skytender/a.pw".into());
+    f.st.db.put_target(&t).unwrap();
+    assert!(f.get("/targets/a").await.contains("<code>/etc/skytender/a.pw</code>"));
+    assert!(!f.get("/targets/b").await.contains("read this target"));
+    let form = "remote=:local&base_path=/srv/x&connections=8&pack_size_mib=16&verify_subset=5%25&prune=&check=&verify=";
+    f.post("/targets/a", &format!("name=a&{form}")).await;
+    let t = f.st.db.target("a").unwrap().unwrap();
+    assert_eq!((t.connections, t.password_file), (8, Some("/etc/skytender/a.pw".into())));
+    let (_, _, html) = f.request("POST", "/targets/a", &format!("name=a&{form}").replace("=8", "=0")).await;
+    assert!(html.contains("1 to 64") && html.contains("/etc/skytender/a.pw"), "{html}");
+}
