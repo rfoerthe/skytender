@@ -249,7 +249,7 @@ sudo /usr/local/share/skytender/uninstall.sh --server --purge   # also delete th
 > [!CAUTION]
 > Deleting data can't be undone. Without the **emergency kit** the agent's backups can no longer be read, and without a **fleet bundle** a deleted server's agents have to be paired again with a new fleet. Delete only when both are stored safely, or when another server carries the fleet.
 
-Afterwards: remove `skytender` from System Settings → Privacy & Security → Full Disk Access, and, if the Mac won't come back, open it in the web UI under Nodes and use "Forget node". Before removing the **active** server, promote the standby or move the server with a fleet bundle.
+Afterwards: remove `skytender` from System Settings → Privacy & Security → Full Disk Access, and, if the Mac won't come back, open it in the web UI under Nodes and use "Forget node". That also deletes its repo passwords from the server: download the emergency kit first if you still need its backups. Before removing the **active** server, promote the standby or move the server with a fleet bundle.
 
 ## Updates
 

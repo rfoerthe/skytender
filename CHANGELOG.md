@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Kept backups stay reachable:** after deleting a target's last plan on a node with “Keep the
+  backups”, or moving that plan to another target, the node no longer knew the old target: its
+  snapshots couldn't be browsed or restored in the web UI, and the repo password disappeared from
+  the emergency kit. The node now keeps the target until it is deleted under Targets, which warns
+  about the backups it still holds. Targets that were already lost this way come back by creating a plan
+  on them again; it can then be deleted with “Keep the backups”.
+- **A target named “rclone”** couldn't be edited, and deleting it removed the central rclone.conf
+  instead. The rclone.conf now has addresses of its own (`/rclone…`).
+- **Deleted sources and plans no longer come back:** if a node's last source or plan was deleted, the
+  server took it over from the agent again at the next contact.
+- **Forget node:** the dialog now says that run history, events and repo passwords are deleted too,
+  and that a node whose agent stays paired comes back after a restart. Open alerts of the node are closed; a
+  “Config rejected” alert used to stay open forever.
+
 ## [1.5.0] - 2026-12-21
 
 ### Summary

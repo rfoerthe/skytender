@@ -1,5 +1,5 @@
 {% macro forget(n) %}<form method="post" action="/nodes/{{ n.id }}/forget" class="inline"
-  data-confirm="The node disappears from the list. If its agent keeps announcing itself on the LAN, it shows up again." data-confirm-title="Forget {{ n.name }}?" data-confirm-ok="Forget">
+  data-confirm="The node disappears from the list. If its agent is still running on the LAN, it can show up again later, e.g. after a restart." data-confirm-title="Forget {{ n.name }}?" data-confirm-ok="Forget">
   <button class="small danger"><svg class="i"><use href="#i-x"/></svg>Forget</button></form>{% endmacro %}
 
 <div class="kpis">
