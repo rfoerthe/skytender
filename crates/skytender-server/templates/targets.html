@@ -15,14 +15,14 @@
   <tbody>
   {% for (t, n, hint, maint, kept) in targets %}
     <tr>
-      <td><strong>{{ t.name }}</strong></td><td><code>{{ t.repository("<node ID>") }}</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}</td>
+      <td><strong>{{ t.name }}</strong></td><td><code>{{ t.repository("<node ID>") }}</code>{% if !hint.is_empty() %}<br><span class="badge warn">{{ hint }}</span>{% endif %}{% if !kept.is_empty() %}<div class="muted">No plan, but still holds backups of {{ kept }}</div>{% endif %}</td>
       <td class="right">{{ t.connections }}{% if t.pack_size_mib != crate::web::DEFAULT_PACK_SIZE_MIB %}<div class="muted">{{ t.pack_size_mib }} MiB packs</div>{% endif %}</td>
       <td class="muted">
         {%- for (label, text, tip) in maint -%}
         <div>{{ label }} {% if tip.is_empty() %}<code>{{ text }}</code>{% else %}<span class="tip" title="{{ tip }}">{{ text }}</span>{% endif %}</div>
         {%- endfor -%}
       </td>
-      <td class="right">{{ n }}{% if !kept.is_empty() %}<div class="muted">backups kept: {{ kept }}</div>{% endif %}</td>
+      <td class="right">{{ n }}</td>
       <td class="actions-cell"><a class="button small ghost" href="/targets/{{ t.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
         <form method="post" action="/targets/{{ t.name }}/delete" class="inline"
           data-confirm="{% if !kept.is_empty() %}It still holds backups of {{ kept }}. They can no longer be browsed or restored here, and their repo passwords disappear from the emergency kit – download it first (Settings). {% endif %}The data in the cloud storage stays untouched." data-confirm-title="Delete target {{ t.name }}?" data-confirm-ok="Delete target"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form></td>

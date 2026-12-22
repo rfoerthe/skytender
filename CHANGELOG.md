@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format is based on
 - **Deleted sources and plans no longer come back:** if a node's last source or plan was deleted, the
   server took it over from the agent again at the next contact.
 - **Forget node:** the dialog now says that run history, events and repo passwords are deleted too,
-  and that an agent that is still paired reappears. Open alerts of the node are closed; a
+  and that a node whose agent stays paired comes back after a restart. Open alerts of the node are closed; a
   “Config rejected” alert used to stay open forever.
 
 ## [1.5.0] - 2026-12-21

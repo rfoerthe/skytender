@@ -1587,7 +1587,11 @@ async fn node_settings(
 
 async fn node_forget(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
     st.db.delete_node(&id)?;
-    Ok(back("/", Some("Node forgotten. If its agent is still paired and running on the LAN, it will reappear."), None))
+    Ok(back(
+        "/",
+        Some("Node forgotten. If its agent is still running on the LAN, it can reappear later, e.g. after a restart."),
+        None,
+    ))
 }
 
 async fn node_poll(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {

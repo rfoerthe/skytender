@@ -92,7 +92,7 @@
   </form>
   <p class="muted">rclone remotes on the node: {% if remotes.is_empty() %}none reported{% else %}{{ remotes }}{% endif %}</p>
   <form method="post" action="/nodes/{{ node.id }}/forget"
-    data-confirm="The server deletes the node's run history, events and repo passwords; without the passwords its backups can't be read if the node is lost, so download the emergency kit first (Settings). Backups on the node keep running with their last configuration. An agent that is still paired and running reappears on its own and is managed again; to prevent that, run “sudo skytender agent unpair” on the node first." data-confirm-title="Forget {{ node.name }}?" data-confirm-ok="Forget node">
+    data-confirm="The server deletes the node's run history, events and repo passwords; without the passwords its backups can't be read if the node is lost, so download the emergency kit first (Settings). Backups on the node keep running with their last configuration. If the agent stays paired, the node comes back later, e.g. when the agent or this server restarts, and is managed again; to prevent that, run “sudo skytender agent unpair” on the node first." data-confirm-title="Forget {{ node.name }}?" data-confirm-ok="Forget node">
     <button class="danger"><svg class="i"><use href="#i-trash"/></svg>Forget node</button>
   </form>
 </section>
