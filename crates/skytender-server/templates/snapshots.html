@@ -9,6 +9,30 @@
   <p>Each successful backup run creates a snapshot. Start one on the node page with “Back up now”.</p>
   <a class="button secondary" href="/nodes/{{ node_id }}">Back to {{ node_name }}</a></div>
 {% endif %}
+{% if !orphans.is_empty() %}
+<section class="card">
+  <h2>Backups without a plan</h2>
+  <p class="muted">No plan on this node looks after these snapshots any more: no retention, nothing cleans them up. You can still browse and restore them below.</p>
+  <table class="compact orphans">
+    <thead><tr><th>Plan</th><th class="right">Snapshots</th><th>Period</th><th>Folders</th><th></th></tr></thead>
+    <tbody>
+    {% for o in orphans %}
+      <tr>
+        <td><strong>{{ o.plan }}</strong></td><td class="right">{{ o.count }}</td>
+        <td>{% if o.oldest != o.newest %}<span class="day">{{ o.oldest }} –</span> {% endif %}<span class="day">{{ o.newest }}</span></td>
+        <td>{% for p in o.paths %}<code>{{ p }}</code><br>{% endfor %}</td>
+        <td class="actions-cell wrap"><div class="acts">{% if o.deleting %}<span class="dot run">being deleted</span>
+          {% else if !o.moved_to.is_empty() %}<span class="muted">The plan backs up to {{ o.moved_to }} now.</span>
+          {% else %}<a class="button small secondary" href="{{ o.create_url }}" title="A new plan with this name takes the backups over"><svg class="i"><use href="#i-plus"/></svg>Create plan again</a>
+          <button type="button" class="small danger" data-plan-delete="{{ o.delete_url }}" aria-haspopup="dialog"><svg class="i"><use href="#i-trash"/></svg>Delete backups</button>{% endif %}</div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{#- app.js loads the "Delete backups" form into it. #}
+<dialog class="confirm plan-delete" id="plan-delete" aria-labelledby="plan-delete-title"></dialog>
+{% endif %}
 {% if !snaps.is_empty() %}
 <p class="muted">{{ snaps.len() }} snapshots, newest first. To restore, open a snapshot and select files or folders.</p>
 <table class="compact">
@@ -16,7 +40,7 @@
   <tbody>
   {% for s in snaps %}
     <tr>
-      <td>{{ s.time }}</td><td><code>{{ s.short_id }}</code></td><td>{{ s.plan }}</td>
+      <td>{{ s.time }}</td><td><code>{{ s.short_id }}</code></td><td>{{ s.plan }}{% if s.orphan %} <span class="badge" title="No plan on this node looks after this snapshot any more">no plan</span>{% endif %}</td>
       <td>{% for p in s.paths %}<a href="/nodes/{{ node_id }}/targets/{{ target|urlencode_strict }}/snapshots/{{ s.id }}?path={{ p|urlencode }}" data-loading="Opening {{ p }} in snapshot {{ s.short_id }}…"><code>{{ p }}</code></a><br>{% endfor %}</td>
       <td class="right">{{ s.files }}</td><td class="right">{{ s.size }}</td>
       <td class="actions-cell"><a class="button small secondary" href="/nodes/{{ node_id }}/targets/{{ target|urlencode_strict }}/snapshots/{{ s.id }}?path=/" data-loading="Opening snapshot {{ s.short_id }}…"><svg class="i"><use href="#i-folder-open"/></svg>Browse</a></td>

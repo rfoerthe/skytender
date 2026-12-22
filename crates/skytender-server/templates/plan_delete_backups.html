@@ -1,24 +1,27 @@
 {% if !unavailable.is_empty() %}
-<label class="opt off"><input type="radio" disabled>
-  <span><strong>Delete the backups too</strong><span class="sub">{{ unavailable }}</span></span></label>
+{% if gone %}<p class="note warn"><svg class="i"><use href="#i-alert"/></svg><span>{{ unavailable }}</span></p>
+{% else %}<label class="opt off"><input type="radio" disabled>
+  <span><strong>Delete the backups too</strong><span class="sub">{{ unavailable }}</span></span></label>{% endif %}
 {% else %}
-<label class="opt"><input type="radio" name="backups" value="delete">
-  <span><strong>Delete the backups too</strong><span class="sub">Removes {% if count == 1 %}the only snapshot{% else %}all {{ count }} snapshots{% endif %} of this plan for good. This can't be undone.</span></span></label>
+{% if !gone %}<label class="opt"><input type="radio" name="backups" value="delete">
+  <span><strong>Delete the backups too</strong><span class="sub">Removes {% if count == 1 %}the only snapshot{% else %}all {{ count }} snapshots{% endif %} of this plan for good. This can't be undone.</span></span></label>{% endif %}
 <dl class="del-info">
   <dt>Repository</dt><dd><code>{{ repository }}</code></dd>
   <dt>Snapshots</dt><dd><strong>{{ count }}</strong></dd>
   <dt>Period</dt><dd>{% if count == 1 %}{{ newest }}{% else %}{{ oldest }} – {{ newest }}{% if span_days > 0 %} <span class="muted">({{ span_days }} day{% if span_days != 1 %}s{% endif %})</span>{% endif %}{% endif %}</dd>
-  <dt>Space freed</dt><dd hx-get="/p/nodes/{{ node_id }}/plans/{{ plan|urlencode_strict }}/delete/space" hx-trigger="load" hx-target="this" hx-swap="innerHTML"><span class="spinner" aria-hidden="true"></span> <span class="muted">calculating – this can take a few minutes; you don't have to wait for it</span></dd>
+  <dt>Space freed</dt><dd hx-get="{{ space_url }}" hx-trigger="load" hx-target="this" hx-swap="innerHTML"><span class="spinner" aria-hidden="true"></span> <span class="muted">calculating – this can take a few minutes; you don't have to wait for it</span></dd>
   {% if !newest_size.is_empty() %}<dt>Newest backup</dt><dd>{{ newest_size }} in {{ newest_files }} files</dd>{% endif %}
   <dt>Folders</dt><dd>{% for p in paths %}<code>{{ p }}</code> {% endfor %}</dd>
   <dt>Also in this repository</dt><dd>{% if others.is_empty() && !leftovers.is_empty() %}only snapshots of plans that no longer exist, see below{% else if others.is_empty() %}nothing – it's empty afterwards and stays, with its password{% else %}{% for (name, n) in others %}{{ name }} ({{ n }}){% if !loop.last %}, {% endif %}{% endfor %} – kept{% endif %}</dd>
-  <dt>Other copies</dt><dd>{% if copies.is_empty() %}none{% else %}{% for (name, target, last) in copies %}{{ name }} on {{ target }} ({{ last }}){% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
+  <dt>{% if gone %}Plans for these folders{% else %}Other copies{% endif %}</dt><dd>{% if copies.is_empty() %}none{% else %}{% for (name, target, last) in copies %}{{ name }} on {{ target }} ({{ last }}){% if !loop.last %}, {% endif %}{% endfor %}{% endif %}</dd>
 </dl>
 {% for o in orphans %}<input type="hidden" name="orphan" value="{{ o }}">{% endfor %}
 <div class="del-confirm">
   {% for l in leftovers %}<label class="opt"><input type="checkbox" name="leftover" value="{{ l.plan }}">
     <span><strong>Also delete {{ l.count }} snapshot{% if l.count != 1 %}s{% endif %} of {{ l.plan }}</strong><span class="sub">{% if l.count == 1 %}{{ l.newest }}{% else %}{{ l.oldest }} – {{ l.newest }}{% endif %}. This plan no longer exists on {{ node_name }} (deleted or renamed), so nothing cleans them up.{% if l.same_paths %} They cover the same folder: data they share with the backups above is only freed if you delete them too.{% endif %}</span></span></label>
-  {% endfor %}  {% if copies.is_empty() %}<p class="note warn"><svg class="i"><use href="#i-alert"/></svg><span>No other plan on {{ node_name }} has backed up the source <strong>{{ source }}</strong> to another target: these are its only backups.</span></p>{% endif %}
+  {% endfor %}
+  {% if gone && copies.is_empty() %}<p class="note warn"><svg class="i"><use href="#i-alert"/></svg><span>No plan on {{ node_name }} has backed up all of these folders: these may be their only backups.</span></p>
+  {% else if copies.is_empty() %}<p class="note warn"><svg class="i"><use href="#i-alert"/></svg><span>No other plan on {{ node_name }} has backed up the source <strong>{{ source }}</strong> to another target: these are its only backups.</span></p>{% endif %}
   {% if running %}<p class="note"><svg class="i"><use href="#i-clock"/></svg><span>A backup of this plan is running. It is stopped first.</span></p>{% endif %}
   <label>Skytender password <input type="password" name="password" autocomplete="off" spellcheck="false"></label>
 </div>

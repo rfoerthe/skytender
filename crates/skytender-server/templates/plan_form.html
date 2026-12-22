@@ -9,6 +9,7 @@
 <form method="post" class="form" action="/nodes/{{ node_id }}/plans/{% if original.is_empty() %}new{% else %}{{ original|urlencode_strict }}{% endif %}">
   {% if !confirm.is_empty() %}<div class="flash warn"><div>{{ confirm }}
     <label class="check"><input type="checkbox" name="confirmed"> Save anyway</label></div></div>{% endif %}
+  {% if !takes_over.is_empty() %}<div class="flash warn"><div>{{ takes_over }}</div></div>{% endif %}
   <fieldset><legend>What → Where</legend>
     <label>Name <input name="name" value="{{ f.name }}" required pattern="[^/ ]+" placeholder="home-pcloud"></label>
     <label>Source <select name="source" data-select-detail aria-describedby="source-paths">{% for s in sources %}<option {% if s.name == selected_source %}selected{% endif %}>{{ s.name }}</option>{% endfor %}</select>

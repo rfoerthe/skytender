@@ -6,7 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-23
+
+### Summary
+Backups left over from deleted or renamed plans can be found, deleted or taken over by a new plan.
+Restores that wait for maintenance are listed and survive a restart, backups that couldn't be
+deleted raise an alert, and a standby shows its own alerts. Server and agents changed: update the
+server and a standby first, then the agents; the new server works with 1.5.x agents until then.
+**Retention now treats all backups of a plan as one group. If you have changed a source's paths, the
+first cleanup after the agent's update can remove more backups than usual:** check the retention of
+such plans before you update their node.
+
 ### Added
+- **Backups without a plan:** the snapshots page of a target lists what deleted or renamed plans left
+  there, with number, period and folders, and marks these snapshots. “Delete backups” removes them
+  for good after showing what goes and asking for the admin password; until now that took a plan to
+  delete along with them. “Create plan again” opens the form for a new plan that takes them over, so
+  that retention applies to them again. After deleting or moving a plan whose backups are kept, the
+  message links to them. This only needs the new server.
 - **Alert when deleting backups fails for good:** once the agent has given up on “Delete backups”, the
   server raises an alert. It closes when the backups are deleted after all, when a plan of that name
   exists on the target again, or when the target is deleted. Needs the new agent.
@@ -589,7 +606,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/rfoerthe/skytender/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/rfoerthe/skytender/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/rfoerthe/skytender/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/rfoerthe/skytender/compare/v1.3.0...v1.4.0

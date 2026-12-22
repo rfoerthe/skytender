@@ -222,7 +222,8 @@ fn delete_dialog_names_the_backups_that_stay() {
             "paths": ["/x"], "tags": tags}))
         .unwrap()
     };
-    let html = |snaps: &[SnapshotInfo]| delete_backups_view(&f.st, &f.node(), &p, snaps).render().unwrap();
+    let html =
+        |snaps: &[SnapshotInfo]| delete_backups_view(&f.st, &f.node(), BackupsOf::Plan(&p), snaps).render().unwrap();
     let own = snap("1", json!(["plan:p"]));
     assert!(!html(std::slice::from_ref(&own)).contains(r#"name="orphan""#));
     let tags = [json!(["plan:old"]), json!([]), json!(["plan:moved"]), json!(["plan:stays"])];
@@ -231,6 +232,157 @@ fn delete_dialog_names_the_backups_that_stay() {
         assert!(all.contains(&format!(r#"name="orphan" value="{orphan}""#)), "{orphan}: {all}");
     }
     assert_eq!(all.matches(r#"name="orphan""#).count(), 3, "{all}");
+}
+
+fn snapshot(id: &str, day: u32, tags: Value, paths: Value) -> SnapshotInfo {
+    let time = format!("2026-11-{day:02}T12:00:00Z");
+    serde_json::from_value(json!({"id": id, "short_id": id, "time": time, "hostname": "lap", "paths": paths,
+        "tags": tags}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn backups_without_a_plan_are_listed() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.put("plan", "moved", plan("moved", "b"));
+    f.sync(true);
+    let snaps = [
+        snapshot("1", 1, json!(["skytender", "plan:old#1"]), json!(["/y"])),
+        snapshot("2", 3, json!(["skytender", "plan:old#1"]), json!(["/x"])),
+        snapshot("3", 2, json!(["skytender", "plan:other"]), json!(["/z"])),
+        snapshot("4", 2, json!(["skytender", "plan:moved"]), json!(["/x"])),
+        snapshot("5", 2, json!(["skytender", "plan:p"]), json!(["/x"])),
+        snapshot("6", 2, json!(["by hand"]), json!(["/x"])),
+    ];
+    let got = orphan_views(&f.st, &f.node(), "a", &snaps);
+    let short: Vec<_> = got.iter().map(|o| (o.plan.as_str(), o.count, o.moved_to.as_str())).collect();
+    assert_eq!(short, [("moved", 1, "b"), ("old#1", 2, ""), ("other", 1, "")]);
+    let old = &got[1];
+    assert_eq!((&old.oldest, &old.newest), (&snapshot_day(snaps[0].time), &snapshot_day(snaps[1].time)));
+    assert_eq!(old.paths, ["/x", "/y"]);
+    assert_eq!(old.delete_url, "/p/nodes/n1/targets/a/leftover/delete?plan=old%231");
+    // the source has the folders of the newest snapshot
+    assert_eq!(old.create_url, "/nodes/n1/plans/new?name=old%231&target=a&source=home");
+    assert_eq!(got[2].create_url, "/nodes/n1/plans/new?name=other&target=a");
+
+    let page = |orphans| {
+        SnapshotsTpl {
+            nav: "dashboard",
+            node_id: "n1".into(),
+            node_name: "lap".into(),
+            target: "a".into(),
+            err: String::new(),
+            orphans,
+            snaps: vec![],
+        }
+        .render()
+        .unwrap()
+    };
+    let html = page(got);
+    assert_eq!(html.matches("data-plan-delete=").count(), 2, "not for the plan that moved: {html}");
+    assert!(html.contains("The plan backs up to b now.") && html.contains(r#"id="plan-delete""#), "{html}");
+    assert!(!page(vec![]).contains("without a plan"));
+
+    // while the node deletes them, there is nothing to click, and they don't keep the target
+    let mut status = f.status(&f.config(), true);
+    status.agent.running = vec![
+        serde_json::from_value(json!({"job_id": 1, "kind": "delete", "plan": "delete:other", "target": "a",
+            "trigger": "manual", "initial": false, "started_at": Utc::now(), "progress": null}))
+        .unwrap(),
+    ];
+    f.contact(&status);
+    let got = orphan_views(&f.st, &f.node(), "a", &snaps);
+    assert_eq!(got.iter().map(|o| o.deleting).collect::<Vec<_>>(), [false, false, true]);
+    let of = BackupsOf::Gone { plan: "old#1", target: "a" };
+    assert_eq!(delete_backups_view(&f.st, &f.node(), of, &snaps).orphans, ["", "moved"]);
+}
+
+#[tokio::test]
+async fn dialog_for_backups_without_a_plan() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "b"));
+    f.sync(true);
+    let shell = f.get("/p/nodes/n1/targets/a/leftover/delete?plan=old%231").await;
+    assert!(shell.contains("Delete the backups of old#1?") && shell.contains(r#"name="leftover" value="old#1""#));
+    assert!(shell.contains(r#"hx-get="/p/nodes/n1/targets/a/leftover/delete/backups?plan=old%231""#), "{shell}");
+
+    let html = |path: &str| {
+        let snaps = [
+            snapshot("1", 1, json!(["plan:old"]), json!([path])),
+            snapshot("2", 1, json!(["plan:older"]), json!(["/z"])),
+        ];
+        let of = BackupsOf::Gone { plan: "old", target: "a" };
+        delete_backups_view(&f.st, &f.node(), of, &snaps).render().unwrap()
+    };
+    let known = html("/x");
+    assert!(known.contains("p on b (") && !known.contains("only backups"), "another plan has the folder: {known}");
+    assert!(known.contains(r#"name="password""#) && !known.contains(r#"name="backups""#), "nothing to choose: {known}");
+    assert!(known.contains(r#"<input type="checkbox" name="leftover" value="older">"#), "{known}");
+    assert!(html("/gone").contains("may be their only backups"));
+
+    // not for a plan that exists
+    let html = f.get("/p/nodes/n1/targets/b/leftover/delete/backups?plan=p").await;
+    assert!(html.contains("There is a plan p again") && !html.contains("password"), "{html}");
+}
+
+#[tokio::test]
+async fn deleting_backups_without_a_plan_is_checked() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    f.st.db.keep_target("n1", "a").unwrap();
+    f.st.db.set_setting("admin_hash", &auth::hash_password("test").unwrap()).unwrap();
+    let rev = f.node().config_rev;
+    for (form, why) in [
+        ("leftover=old&password=wrong", "Wrong%20password"),
+        ("leftover=old", "Wrong%20password"),
+        ("password=test", "No%20plan%20given"),
+        ("leftover=old&leftover=p&password=test", "a%20plan%20p%20again"),
+        // the node can't be reached
+        ("leftover=old&password=test", "Nothing%20was%20deleted"),
+    ] {
+        let (_, location, _) = f.request("POST", "/nodes/n1/targets/a/leftover/delete", form).await;
+        assert!(location.contains("err=") && location.contains(why), "{form}: {location}");
+    }
+    assert_eq!((f.node().config_rev, f.st.db.kept_targets("n1").unwrap().len()), (rev, 1), "nothing has changed");
+
+    // the target stays on the node as long as something is left there
+    let orphans = ["b".to_string(), String::new()];
+    keep_or_release(&f.st, &f.node(), "a", &orphans, &["b"]).unwrap();
+    assert_eq!(f.st.db.kept_targets("n1").unwrap(), ["a"]);
+    keep_or_release(&f.st, &f.node(), "a", &orphans[..1], &["b"]).unwrap();
+    assert!(f.st.db.kept_targets("n1").unwrap().is_empty());
+
+    assert_eq!(
+        leftovers_deleted_text("a", "t", &["b"], &["c"]),
+        "The backups of a, b on t are being removed, see “Recent runs”. The node didn't accept deleting those of c."
+    );
+}
+
+#[tokio::test]
+async fn a_new_plan_can_take_over_backups() {
+    let f = setup();
+    let html = f.get("/nodes/n1/plans/new?name=old&target=b&source=home").await;
+    assert!(html.contains(r#"name="name" value="old""#) && html.contains("<option selected>b</option>"), "{html}");
+    assert!(html.contains("takes over the backups that old left on b") && !html.contains("choose the source yourself"));
+    assert!(f.get("/nodes/n1/plans/new?name=old&target=b").await.contains("choose the source yourself"));
+    assert!(!f.get("/nodes/n1/plans/new").await.contains("takes over"));
+}
+
+#[tokio::test]
+async fn messages_link_to_kept_backups() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    let to = f.post("/nodes/n1/plans/p", &format!("name=p&target=b&{PLAN_FORM}")).await;
+    assert!(to.ends_with("&kept=a"), "{to}");
+    let link = r#"<a href="/nodes/n1/targets/a/snapshots" data-loading="Loading the snapshots…">Show them</a>"#;
+    assert!(f.get(&to).await.contains(link));
+    f.sync(true);
+    let to = f.post("/nodes/n1/plans/p/delete", "backups=keep&target=b").await;
+    assert!(to.ends_with("&kept=b"), "{to}");
+    assert!(!f.get("/nodes/n1?msg=Saved").await.contains("Show them"));
 }
 
 #[tokio::test]
