@@ -218,9 +218,15 @@ pub async fn evaluate(st: &State) {
     } else {
         crate::lock(&st.mem_alerts).keys().cloned().collect()
     };
+    let paired = |id: &str| nodes.iter().any(|n| n.id == id && n.state == NodeState::Paired);
     for key in open {
-        // config/server/rclone-token alerts are raised and cleared elsewhere (poller, promotion, token refresh)
-        if !["config:", "server:", "rclone-token:"].iter().any(|p| key.starts_with(p)) && !wanted.contains(&key) {
+        // config/server/rclone-token alerts are raised and cleared elsewhere (poller, promotion, token
+        // refresh) – except that nobody polls a node that is gone or no longer paired
+        let elsewhere = match key.strip_prefix("config:") {
+            Some(node) => paired(node),
+            None => ["server:", "rclone-token:"].iter().any(|p| key.starts_with(p)),
+        };
+        if !elsewhere && !wanted.contains(&key) {
             clear(st, &key).await;
         }
     }

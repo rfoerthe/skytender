@@ -150,6 +150,9 @@ pub struct Alert {
     pub cleared_at: Option<DateTime<Utc>>,
 }
 
+/// Item kind of a target that a Node keeps without a plan, see [`Db::keep_target`].
+const KEPT_TARGET: &str = "kept_target";
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -505,10 +508,13 @@ impl Db {
         Ok(())
     }
 
-    /// Bumps the revision of all Nodes whose Plans use the Target.
+    /// Bumps the revision of all Nodes whose Plans use the Target or that keep backups there.
     pub fn bump_revs_for_target(&self, target: &str) -> Result<()> {
-        let nodes: Vec<String> =
+        let mut nodes: Vec<String> =
             self.all_plans()?.into_iter().filter(|(_, p)| p.target == target).map(|(n, _)| n).collect();
+        nodes.extend(self.target_keepers(target)?);
+        nodes.sort();
+        nodes.dedup();
         for n in nodes {
             self.bump_rev(&n)?;
         }
@@ -528,12 +534,17 @@ impl Db {
         Ok(())
     }
 
-    /// Forgets a Node (e.g. after `skytender agent unpair` or decommissioning).
+    /// Forgets a Node (e.g. after `skytender agent unpair` or decommissioning) with everything
+    /// stored about it, including its repo passwords. Its open alerts are closed.
     pub fn delete_node(&self, id: &str) -> Result<()> {
         let c = self.c();
         for t in ["items", "jobs", "events", "secrets"] {
             c.execute(&format!("DELETE FROM {t} WHERE node_id = ?1"), [id])?;
         }
+        c.execute(
+            "UPDATE alerts SET cleared_at = ?2 WHERE node_id = ?1 AND cleared_at IS NULL",
+            params![id, ts(Utc::now())],
+        )?;
         c.execute("DELETE FROM nodes WHERE id = ?1", [id])?;
         Ok(())
     }
@@ -601,6 +612,40 @@ impl Db {
         self.c()
             .execute("DELETE FROM items WHERE node_id = ?1 AND kind = ?2 AND name = ?3", params![node, kind, name])?;
         Ok(())
+    }
+
+    /// Keeps a target in the Node's configuration although no plan uses it (any more): backups
+    /// are still there. Without it the agent could no longer list or restore them, and their repo
+    /// password would vanish from the emergency kit.
+    pub fn keep_target(&self, node: &str, target: &str) -> Result<()> {
+        self.put_item(node, KEPT_TARGET, target, &target)
+    }
+
+    pub fn unkeep_target(&self, node: &str, target: &str) -> Result<()> {
+        self.delete_item(node, KEPT_TARGET, target)
+    }
+
+    pub fn kept_targets(&self, node: &str) -> Result<Vec<String>> {
+        self.items(node, KEPT_TARGET)
+    }
+
+    /// IDs of the Nodes that keep `target`.
+    pub fn target_keepers(&self, target: &str) -> Result<Vec<String>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT node_id FROM items WHERE kind = ?1 AND name = ?2 ORDER BY node_id")?;
+        let rows = st.query_map([KEPT_TARGET, target], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Is there a run of any plan that left a snapshot on `target`?
+    pub fn has_snapshot_runs(&self, node: &str, target: &str) -> Result<bool> {
+        Ok(self.c().query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE node_id = ?1 AND json_extract(body, '$.target') = ?2
+               AND COALESCE(json_extract(body, '$.kind'), 'backup') = 'backup'
+               AND json_extract(body, '$.snapshot_id') IS NOT NULL)",
+            [node, target],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn has_items(&self, node: &str) -> Result<bool> {

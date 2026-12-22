@@ -1,0 +1,297 @@
+use axum::body::{Body, to_bytes};
+use serde_json::{Value, json};
+use skytender_proto::api::{ManagedConfig, NodeStatus};
+use tower_service::Service;
+
+use super::*;
+
+struct Fixture {
+    st: State,
+    dir: tempfile::TempDir,
+}
+
+/// A server with one paired node `n1` ("lap"), the targets `a` and `b` and the source `home`.
+fn setup() -> Fixture {
+    skytender_pki::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("srv");
+    crate::init(&data, "test").unwrap();
+    let st = crate::open_state(&data).unwrap();
+    let f = Fixture { st, dir };
+    f.discover();
+    for name in ["a", "b"] {
+        let t: Target = serde_json::from_value(json!({"name": name, "remote": "r"})).unwrap();
+        f.st.db.put_target(&t).unwrap();
+    }
+    f.put("source", "home", json!({"name": "home", "paths": ["/x"]}));
+    f
+}
+
+fn plan(name: &str, target: &str) -> Value {
+    json!({"name": name, "source": "home", "target": target, "schedule": {"cron": "0 1 * * *"}})
+}
+
+const PLAN_FORM: &str = "source=home&kind=cron&cron=0+1+*+*+*&keep_daily=7&keep_weekly=4&keep_monthly=1&keep_yearly=0";
+
+impl Fixture {
+    /// The paired agent announces itself via mDNS.
+    fn discover(&self) {
+        let fleet = self.st.fleet().fingerprint();
+        let found = skytender_pki::discovery::Found {
+            announcement: skytender_pki::discovery::Announcement {
+                id: "n1".into(),
+                name: "lap".into(),
+                version: "1.5.0".into(),
+                os: "macos".into(),
+                fleet: fleet.clone(),
+                port: 7443,
+            },
+            addrs: vec![],
+        };
+        self.st.db.upsert_discovered(&found, &fleet).unwrap();
+    }
+
+    fn put(&self, kind: &str, name: &str, body: Value) {
+        self.st.db.put_item("n1", kind, name, &body).unwrap();
+        self.st.db.bump_rev("n1").unwrap();
+    }
+
+    fn node(&self) -> NodeRow {
+        self.st.db.node("n1").unwrap().unwrap()
+    }
+
+    fn config(&self) -> ManagedConfig {
+        agents::build_config(&self.st, &self.node()).unwrap()
+    }
+
+    fn config_targets(&self) -> Vec<String> {
+        self.config().targets.into_iter().map(|t| t.name).collect()
+    }
+
+    /// Status of an agent running `config`; all its plans have succeeded, or none has.
+    fn status(&self, config: &ManagedConfig, succeeded: bool) -> NodeStatus {
+        let plans: Vec<Value> = config
+            .plans
+            .iter()
+            .map(|p| {
+                json!({"kind": "backup", "name": p.name, "source": p.source, "target": p.target, "enabled": true,
+                    "schedule": "x", "last_success": succeeded.then(Utc::now), "last_attempt": null,
+                    "last_status": succeeded.then_some("success"), "consecutive_failures": 0, "next_due": null,
+                    "blocked_by": null, "queued": false})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "agent": {"node_id": "n1", "node_name": "lap", "version": "1.5.0", "restic_version": "restic 0.18.0",
+                "rclone_version": null, "rev": config.rev, "epoch": config.epoch, "started_at": Utc::now(),
+                "awake_since": Utc::now(), "power": null, "running": [], "plans": plans},
+            "managed": true, "config": config, "remotes": ["r"], "last_event_seq": 0, "seen_epoch": config.epoch
+        }))
+        .unwrap()
+    }
+
+    /// What a poll does with the agent's status, up to the push.
+    fn contact(&self, status: &NodeStatus) {
+        let before = self.node();
+        self.st.db.contact_ok("n1", status).unwrap();
+        agents::adopt(&self.st, &before, status).unwrap();
+    }
+
+    /// The agent has the current config and has reported back.
+    fn sync(&self, succeeded: bool) {
+        self.contact(&self.status(&self.config(), succeeded));
+    }
+
+    async fn request(&self, method: &str, uri: &str, form: &str) -> (StatusCode, String, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", format!("{}={}", auth::COOKIE, self.st.sessions.create()))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_string()))
+            .unwrap();
+        let resp = router(self.st.clone()).call(req).await.unwrap();
+        let status = resp.status();
+        let location =
+            resp.headers().get(header::LOCATION).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, location, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn get(&self, uri: &str) -> String {
+        let (status, _, body) = self.request("GET", uri, "").await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        body
+    }
+
+    async fn post(&self, uri: &str, form: &str) -> String {
+        let (status, location, body) = self.request("POST", uri, form).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{uri}: {body}");
+        assert!(!location.contains("err="), "{uri}: {location}");
+        location
+    }
+
+    /// Repo passwords the agent hands over for the emergency kit when it runs the current config.
+    async fn kit_passwords(&self) -> Vec<(String, Option<String>)> {
+        let agent = self.dir.path().join("agent");
+        std::fs::create_dir_all(agent.join("secrets")).unwrap();
+        std::fs::write(agent.join("secrets/a.password"), "pw-a").unwrap();
+        let base: AgentConfig = serde_json::from_value(json!({"node_id": "n1", "node_name": "lap"})).unwrap();
+        let mut cfg = skytender_agent::config::Loaded::assemble(base, Some(&self.config()), &agent.join("agent.toml"))
+            .expect("the agent accepts the config");
+        assert!(
+            !cfg.tasks.iter().any(|t| t.kind.is_maintenance() && !cfg.cfg.plans.iter().any(|p| p.target == t.target))
+        );
+        // don't ask an installed rclone for its config
+        cfg.rclone_config = Some(agent.join("rclone.conf"));
+        skytender_agent::secrets::collect(&cfg).await.repos.into_iter().map(|r| (r.target, r.password)).collect()
+    }
+}
+
+#[tokio::test]
+async fn kept_backups_stay_reachable() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    let msg = f.post("/nodes/n1/plans/p/delete", "backups=keep&target=a").await;
+    assert!(msg.contains("are%20kept"), "{msg}");
+
+    assert!(f.config().plans.is_empty());
+    assert_eq!(f.kit_passwords().await, [("a".to_string(), Some("pw-a".to_string()))]);
+    f.sync(true);
+    let html = f.get("/nodes/n1").await;
+    assert!(
+        html.contains(r#"href="/nodes/n1/targets/a/snapshots""#) && html.contains("No plan on this node backs up to a")
+    );
+
+    // changes to the target still reach the node, and it can't be renamed
+    let rev = f.node().config_rev;
+    let form = "remote=r&base_path=restic&connections=8&verify_subset=5%25&name=";
+    f.post("/targets/a", &format!("{form}a")).await;
+    assert_eq!((f.node().config_rev, f.config().targets[0].connections), (rev + 1, 8));
+    assert!(f.request("POST", "/targets/a", &format!("{form}c")).await.2.contains("be renamed"));
+
+    // deleting the target gives the backups up, after a warning
+    assert!(f.get("/targets").await.contains("It still holds backups of lap."));
+    f.post("/targets/a/delete", "").await;
+    assert!(f.config_targets().is_empty() && f.st.db.kept_targets("n1").unwrap().is_empty());
+    assert!(f.node().config_rev > rev + 1);
+}
+
+#[tokio::test]
+async fn moving_a_plan_keeps_the_old_target() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    f.post("/nodes/n1/plans/p", &format!("name=p&target=b&{PLAN_FORM}")).await;
+    assert_eq!(f.config_targets(), ["a", "b"]);
+    // a correction before the node got the plan leaves nothing on `b`
+    f.post("/nodes/n1/plans/p", &format!("name=q&target=a&{PLAN_FORM}")).await;
+    assert_eq!(f.config_targets(), ["a"]);
+}
+
+#[tokio::test]
+async fn targets_without_backups_are_not_kept() {
+    let f = setup();
+    // not on the node yet
+    f.put("plan", "p", plan("p", "a"));
+    f.contact(&f.status(&ManagedConfig { plans: vec![], ..f.config() }, false));
+    f.post("/nodes/n1/plans/p", &format!("name=p&target=b&{PLAN_FORM}")).await;
+    assert_eq!(f.config_targets(), ["b"]);
+    // on the node, but never succeeded
+    f.sync(false);
+    f.post("/nodes/n1/plans/p/delete", "backups=keep&target=b").await;
+    assert!(f.config_targets().is_empty());
+
+    // the node is offline: it may have backed up in the meantime
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(false);
+    f.st.db.contact_error("n1", "timeout").unwrap();
+    f.post("/nodes/n1/plans/p/delete", "backups=keep&target=a").await;
+    assert_eq!(f.config_targets(), ["a"]);
+}
+
+#[test]
+fn delete_dialog_names_the_backups_that_stay() {
+    let f = setup();
+    let p: Plan = serde_json::from_value(plan("p", "a")).unwrap();
+    f.put("plan", "p", plan("p", "a"));
+    f.put("plan", "stays", plan("stays", "a"));
+    f.put("plan", "moved", plan("moved", "b"));
+    let snap = |id: &str, tags: Value| -> SnapshotInfo {
+        serde_json::from_value(json!({"id": id, "short_id": id, "time": Utc::now(), "hostname": "lap",
+            "paths": ["/x"], "tags": tags}))
+        .unwrap()
+    };
+    let html = |snaps: &[SnapshotInfo]| delete_backups_view(&f.st, &f.node(), &p, snaps).render().unwrap();
+    let own = snap("1", json!(["plan:p"]));
+    assert!(!html(std::slice::from_ref(&own)).contains(r#"name="orphan""#));
+    let tags = [json!(["plan:old"]), json!([]), json!(["plan:moved"]), json!(["plan:stays"])];
+    let all = html(&[vec![own], tags.map(|t| snap("2", t)).to_vec()].concat());
+    for orphan in ["old", "", "moved"] {
+        assert!(all.contains(&format!(r#"name="orphan" value="{orphan}""#)), "{orphan}: {all}");
+    }
+    assert_eq!(all.matches(r#"name="orphan""#).count(), 3, "{all}");
+}
+
+#[tokio::test]
+async fn a_target_may_be_called_rclone() {
+    let f = setup();
+    crate::rclone::save(&f.st, "[r]\ntype = pcloud\n").await.unwrap();
+    f.post("/targets/new", "name=rclone&remote=r&base_path=restic&connections=16&verify_subset=5%25").await;
+    f.get("/targets/rclone").await;
+    f.post("/targets/rclone/delete", "").await;
+    assert!(f.st.db.target("rclone").unwrap().is_none());
+    assert!(crate::rclone::load(&f.st).unwrap().is_some(), "the central rclone.conf is still there");
+
+    let html = f.get("/targets").await;
+    assert!(html.contains(r#"action="/rclone/delete""#) && html.contains(r#"action="/rclone/token""#));
+    f.post("/rclone/delete", "").await;
+    assert!(crate::rclone::load(&f.st).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deleted_items_do_not_come_back() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    let running = f.config();
+    f.sync(false);
+    // the node is offline while everything is deleted
+    f.post("/nodes/n1/plans/p/delete", "backups=keep&target=a").await;
+    f.post("/nodes/n1/sources/home/delete", "").await;
+    assert!(!f.get("/nodes/n1").await.contains("data-plan-delete="), "a deleted plan isn't listed any more");
+    // back online, still with the old config
+    f.contact(&f.status(&running, false));
+    assert!(f.st.db.plans("n1").unwrap().is_empty() && f.st.db.sources("n1").unwrap().is_empty());
+    assert!(f.node().config_rev > running.rev, "and the agent gets the empty config");
+}
+
+#[tokio::test]
+async fn forgotten_nodes_leave_nothing_behind() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    f.post("/nodes/n1/plans/p/delete", "backups=keep&target=a").await;
+    f.post("/nodes/n1/sources/home/delete", "").await;
+    f.sync(true);
+    let running = f.config();
+    let html = f.get("/nodes/n1").await;
+    assert!(html.contains("repo passwords") && html.contains("skytender agent unpair"));
+
+    crate::alerts::raise(&f.st, "config:n1", "config", Some("n1"), None, "Config rejected").await;
+    crate::alerts::evaluate(&f.st).await;
+    assert_eq!(f.st.db.open_alert_keys().unwrap(), ["config:n1"], "stays open while the node is there");
+    f.post("/nodes/n1/forget", "").await;
+    assert!(f.st.db.open_alert_keys().unwrap().is_empty());
+    assert!(f.st.db.target_keepers("a").unwrap().is_empty());
+
+    // an alert left behind by an earlier version, or raised by a poll that was still running
+    crate::alerts::raise(&f.st, "config:n1", "config", Some("n1"), None, "Config rejected").await;
+    crate::alerts::evaluate(&f.st).await;
+    assert!(f.st.db.open_alert_keys().unwrap().is_empty());
+
+    // it is still paired and comes back: its config is adopted, including the kept target
+    f.discover();
+    f.contact(&f.status(&running, true));
+    assert_eq!(f.st.db.kept_targets("n1").unwrap(), ["a"]);
+    assert_eq!(f.node().config_rev, running.rev);
+}

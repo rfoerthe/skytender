@@ -105,12 +105,13 @@ pub async fn pair(st: &State, node: &NodeRow, code: &str) -> Result<String> {
     Ok(resp.node_name)
 }
 
-/// Desired config of a Node (only the Targets its Plans use).
+/// Desired config of a Node (only the Targets its Plans use or where it keeps backups).
 pub fn build_config(st: &State, node: &NodeRow) -> Result<ManagedConfig> {
     let plans = st.db.plans(&node.id)?;
+    let kept = st.db.kept_targets(&node.id)?;
     let mut targets = Vec::new();
     for t in st.db.targets()? {
-        if plans.iter().any(|p| p.target == t.name) {
+        if plans.iter().any(|p| p.target == t.name) || kept.contains(&t.name) {
             targets.push(t);
         }
     }
@@ -142,13 +143,24 @@ pub fn build_config(st: &State, node: &NodeRow) -> Result<ManagedConfig> {
 /// Also after a migration with an empty DB ("CA only"): if the server has nothing for a
 /// Node, it adopts the Node's effective config including its revision and then pushes it
 /// back with its own epoch, so no Plans are lost.
-fn adopt(st: &State, node: &NodeRow, s: &NodeStatus) -> Result<bool> {
-    if st.db.has_items(&node.id)? || (s.config.plans.is_empty() && s.config.sources.is_empty()) {
+///
+/// `node` is the row from before this contact: if the agent was already managed then and
+/// has an older revision than the server, the server has nothing because the user deleted it here.
+pub(crate) fn adopt(st: &State, node: &NodeRow, s: &NodeStatus) -> Result<bool> {
+    let c = &s.config;
+    let nothing_there = c.plans.is_empty() && c.sources.is_empty() && (!s.managed || c.targets.is_empty());
+    if nothing_there || st.db.has_items(&node.id)? {
+        return Ok(false);
+    }
+    if node.managed && s.managed && node.config_rev > c.rev {
         return Ok(false);
     }
     for t in &s.config.targets {
         if st.db.target(&t.name)?.is_none() {
             st.db.put_target(t)?;
+        }
+        if !s.config.plans.iter().any(|p| p.target == t.name) {
+            st.db.keep_target(&node.id, &t.name)?;
         }
     }
     for src in &s.config.sources {

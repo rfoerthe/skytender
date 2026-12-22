@@ -1960,6 +1960,7 @@ dependencies = [
  "skytender-proto",
  "tempfile",
  "tokio",
+ "tower-service",
  "tracing",
  "uuid",
 ]

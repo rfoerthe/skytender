@@ -42,12 +42,13 @@
   {% endif %}
 </section>
 
-{% if !maint.is_empty() || !targets.is_empty() %}
+{% if !maint.is_empty() || !targets.is_empty() || !kept_targets.is_empty() %}
 <section>
   <h2><button type="button" class="link toggle section" data-toggle="maint" data-toggle-persist aria-expanded="false" title="Show/hide maintenance and snapshots"><svg class="i"><use href="#i-chevron"/></svg></button>Maintenance &amp; Snapshots{% if let Some((class, text)) = maint_badge %} <span class="badge {{ class }}">{{ text }}</span>{% endif %}</h2>
   <div data-toggled="maint" hidden>
   <p class="muted">Browse and restore snapshots:
-    {% for t in targets %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots" data-loading="Loading the snapshots on {{ t }}…"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
+    {% for t in targets.iter().chain(kept_targets) %}<a class="button small secondary" href="/nodes/{{ node.id }}/targets/{{ t }}/snapshots" data-loading="Loading the snapshots on {{ t }}…"><svg class="i"><use href="#i-archive"/></svg>{{ t }}</a> {% endfor %}</p>
+  {% if !kept_targets.is_empty() %}<p class="muted">No plan on this node backs up to {{ kept_targets.join(", ") }} any more. The snapshots there are kept as they are: no retention, no maintenance.</p>{% endif %}
   {% if !maint.is_empty() %}
   <table class="compact">
     <thead><tr><th>Target</th><th>Task</th><th>When</th><th>Last success</th><th>Status</th><th>Next</th><th></th></tr></thead>

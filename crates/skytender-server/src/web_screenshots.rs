@@ -366,6 +366,7 @@ fn render_screenshot_pages() {
     .render()
     .unwrap();
     let body = NodeBody {
+        kept_targets: vec![],
         node: node(),
         plans,
         maint_badge: maint_badge(&maint),

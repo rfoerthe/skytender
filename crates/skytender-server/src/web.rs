@@ -58,9 +58,9 @@ pub fn router(st: State) -> Router {
         .route("/p/nodes/{id}/plans/{name}/delete/space", get(plan_delete_space))
         .route("/targets", get(targets_page))
         .route("/targets/new", get(target_new).post(target_create))
-        .route("/targets/rclone", post(rclone_save))
-        .route("/targets/rclone/delete", post(rclone_delete))
-        .route("/targets/rclone/token", post(rclone_token))
+        .route("/rclone", post(rclone_save))
+        .route("/rclone/delete", post(rclone_delete))
+        .route("/rclone/token", post(rclone_token))
         .route("/targets/{name}", get(target_edit).post(target_update))
         .route("/targets/{name}/delete", post(target_delete))
         .route("/settings", get(settings_page).post(settings_save))
@@ -650,10 +650,15 @@ fn stop_note(kind: JobKind) -> &'static str {
     }
 }
 
-/// The node's plans: the server-side definitions; for unmanaged nodes, the agent's own.
+/// The node's plans: the server-side definitions; for unmanaged nodes, the agent's own. A managed
+/// agent may still have plans that were deleted here and that it hasn't been told about yet.
 fn plan_defs(st: &State, n: &NodeRow) -> Vec<Plan> {
     let plans = st.db.plans(&n.id).unwrap_or_default();
-    if plans.is_empty() { n.status.as_ref().map(|s| s.config.plans.clone()).unwrap_or_default() } else { plans }
+    if plans.is_empty() && !n.managed {
+        n.status.as_ref().map(|s| s.config.plans.clone()).unwrap_or_default()
+    } else {
+        plans
+    }
 }
 
 fn plan_views(st: &State, n: &NodeRow) -> Vec<PlanView> {
@@ -794,17 +799,30 @@ fn maint_views(n: &NodeRow) -> Vec<MaintView> {
         .collect()
 }
 
-/// Targets a node uses (for snapshot links).
-fn node_targets(st: &State, n: &NodeRow) -> Vec<String> {
-    let mut t: Vec<String> = st.db.plans(&n.id).unwrap_or_default().into_iter().map(|p| p.target).collect();
-    if t.is_empty()
-        && let Some(s) = &n.status
-    {
-        t = s.config.plans.iter().map(|p| p.target.clone()).collect();
-    }
+/// Targets with backups of a node (for snapshot links): those its plans use, and those kept
+/// without a plan (second list).
+fn node_targets(st: &State, n: &NodeRow) -> (Vec<String>, Vec<String>) {
+    let mut t: Vec<String> = plan_defs(st, n).into_iter().map(|p| p.target).collect();
+    let mut kept = st.db.kept_targets(&n.id).unwrap_or_default();
+    kept.retain(|k| !t.contains(k));
     t.sort();
     t.dedup();
-    t
+    (t, kept)
+}
+
+/// Could the plan's target hold backups of this node? Only "no" if that is certain: the server
+/// has seen no run with a snapshot, and the agent doesn't have the plan yet or reports, now, that
+/// it has never succeeded.
+fn may_have_backups(st: &State, n: &NodeRow, p: &Plan) -> WebResult<bool> {
+    if st.db.has_snapshot_runs(&n.id, &p.target)? {
+        return Ok(true);
+    }
+    let Some(s) = &n.status else { return Ok(true) };
+    Ok(s.agent.running.iter().any(|r| r.plan == p.name && r.target == p.target)
+        || s.agent
+            .plans
+            .iter()
+            .any(|x| x.name == p.name && x.target == p.target && (x.last_success.is_some() || !online(n))))
 }
 
 /// Percent-encodes `s` for a URL path segment or query value.
@@ -962,6 +980,8 @@ struct NodeBody {
     plans: Vec<PlanView>,
     maint: Vec<MaintView>,
     targets: Vec<String>,
+    /// Targets that no plan uses any more, but with backups that were kept.
+    kept_targets: Vec<String>,
     jobs: Vec<JobView>,
     /// Current page of runs (1 = newest) and total number of pages.
     runs_page: usize,
@@ -1122,8 +1142,9 @@ struct PlanFormTpl {
 }
 
 /// Target, number of plans, hint about the remote (empty = fine), maintenance
-/// lines (label, schedule in plain English, cron expression as tooltip).
-type TargetRow = (Target, usize, String, Vec<(String, String, String)>);
+/// lines (label, schedule in plain English, cron expression as tooltip), nodes that
+/// keep backups there without a plan.
+type TargetRow = (Target, usize, String, Vec<(String, String, String)>, String);
 
 #[derive(Template)]
 #[template(path = "targets.html")]
@@ -1396,6 +1417,7 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
     let plans = plan_views(st, n);
     let maint = maint_views(n);
     let deleted = st.db.deleted_backups(&n.id)?;
+    let (targets, kept_targets) = node_targets(st, n);
     Ok(NodeBody {
         node: node_view(st, n),
         jobs: st
@@ -1414,7 +1436,8 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
         plans,
         maint_badge: maint_badge(&maint),
         maint,
-        targets: node_targets(st, n),
+        targets,
+        kept_targets,
     }
     .render()?)
 }
@@ -1564,7 +1587,7 @@ async fn node_settings(
 
 async fn node_forget(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
     st.db.delete_node(&id)?;
-    Ok(back("/", Some("Node removed (it will reappear as long as it keeps announcing itself on the LAN)"), None))
+    Ok(back("/", Some("Node forgotten. If its agent is still paired and running on the LAN, it will reappear."), None))
 }
 
 async fn node_poll(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
@@ -1958,13 +1981,25 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
     if let Some(e) = err {
         return html(plan_tpl(&st, &n, &original, e, f)?);
     }
+    let mut done = format!("Plan {} saved", plan.name);
+    if let Some(old) = st.db.plans(&id)?.into_iter().find(|p| p.name == original && p.target != plan.target)
+        && may_have_backups(&st, &n, &old)?
+    {
+        st.db.keep_target(&id, &old.target)?;
+        done.push_str(&format!(". {}", kept_text(&old.target)));
+    }
     if !original.is_empty() && original != plan.name {
         st.db.delete_item(&id, "plan", &original)?;
     }
     st.db.put_item(&id, "plan", &plan.name, &plan)?;
     st.db.bump_rev(&id)?;
     st.poke.notify_one();
-    Ok(back(&format!("/nodes/{id}"), Some(&format!("Plan {} saved", plan.name)), None))
+    Ok(back(&format!("/nodes/{id}"), Some(&done), None))
+}
+
+/// What happens to backups whose plan was deleted or moved to another target.
+fn kept_text(target: &str) -> String {
+    format!("Its backups on {target} are kept, see “Maintenance & Snapshots”.")
 }
 
 /// The "Delete plan" dialog. It opens at once and loads what it says about the backups
@@ -2002,6 +2037,9 @@ struct PlanDeleteBackupsTpl {
     others: Vec<(String, usize)>,
     /// Snapshots of plans that are gone; can be deleted along with the plan's own.
     leftovers: Vec<Leftover>,
+    /// Plans of all snapshots here that no current plan on this target stands for: the leftovers,
+    /// plans that have moved to another target, and "" for snapshots without a plan.
+    orphans: Vec<String>,
     source: String,
     /// Plans that back up the same source to another target: plan, target, last success.
     copies: Vec<(String, String, When)>,
@@ -2067,6 +2105,11 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
     paths.dedup();
     let plans: Vec<String> = plan_defs(st, n).into_iter().map(|p| p.name).collect();
     let leftovers = leftovers(&rest, &plans, &paths);
+    let here: Vec<String> = plan_defs(st, n).into_iter().filter(|o| o.target == p.target).map(|o| o.name).collect();
+    let mut orphans: Vec<String> =
+        rest.iter().map(|s| s.plan().unwrap_or_default().to_string()).filter(|o| !here.contains(o)).collect();
+    orphans.sort();
+    orphans.dedup();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
     for s in rest.iter().filter(|s| !leftovers.iter().any(|l| s.plan() == Some(l.plan.as_str()))) {
         *others.entry(s.plan().unwrap_or("no plan").to_string()).or_default() += 1;
@@ -2094,6 +2137,7 @@ fn delete_backups_view(st: &State, n: &NodeRow, p: &Plan, snaps: &[SnapshotInfo]
         newest_files: summary.map(|x| x.total_files_processed.to_string()).unwrap_or_default(),
         others: others.into_iter().collect(),
         leftovers,
+        orphans,
         source: p.source.clone(),
         copies,
         running: status.is_some_and(|s| s.agent.running.iter().any(|r| r.plan == p.name)),
@@ -2153,6 +2197,8 @@ struct PlanDeleteForm {
     password: String,
     /// Plans that are gone and whose snapshots are to be deleted as well ([`Leftover`]).
     leftovers: Vec<String>,
+    /// See [`PlanDeleteBackupsTpl::orphans`].
+    orphans: Vec<String>,
 }
 
 impl PlanDeleteForm {
@@ -2163,6 +2209,7 @@ impl PlanDeleteForm {
                 "backups" => f.backups = v,
                 "target" => f.target = v,
                 "password" => f.password = v,
+                "orphan" => f.orphans.push(v),
                 "leftover" if !f.leftovers.contains(&v) => f.leftovers.push(v),
                 _ => {}
             }
@@ -2226,9 +2273,22 @@ async fn plan_delete(
                 }
             }
         }
+        // Is anything left on the target that no plan stands for?
+        if f.orphans.iter().any(|o| !also.contains(&o.as_str())) {
+            st.db.keep_target(&id, &p.target)?;
+        } else {
+            st.db.unkeep_target(&id, &p.target)?;
+        }
         deleted_text(&name, &p.target, &also, &failed)
     } else {
-        format!("Plan {name} deleted (repo and snapshots are kept)")
+        let n = load_node(&st, &id)?;
+        match plan_defs(&st, &n).into_iter().find(|p| p.name == name) {
+            Some(p) if may_have_backups(&st, &n, &p)? => {
+                st.db.keep_target(&id, &p.target)?;
+                format!("Plan {name} deleted. {}", kept_text(&p.target))
+            }
+            _ => format!("Plan {name} deleted"),
+        }
     };
     st.db.delete_item(&id, "plan", &name)?;
     st.db.bump_rev(&id)?;
@@ -2316,6 +2376,17 @@ fn target_users(st: &State, name: &str) -> WebResult<Vec<String>> {
         .collect())
 }
 
+/// Names of the nodes that keep backups on the target without a plan using it.
+fn target_keepers(st: &State, name: &str) -> WebResult<Vec<String>> {
+    let mut out = Vec::new();
+    for id in st.db.target_keepers(name)? {
+        if !st.db.plans(&id)?.iter().any(|p| p.target == name) {
+            out.push(st.db.node(&id)?.map(|n| n.display_name().to_string()).unwrap_or(id));
+        }
+    }
+    Ok(out)
+}
+
 async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>) -> WebResult {
     let conf = crate::rclone::load(&st)?;
     let remotes = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
@@ -2340,7 +2411,7 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
             Some((label, text, tip))
         })
         .collect();
-        targets.push((t.clone(), n, hint, maint));
+        targets.push((t.clone(), n, hint, maint, target_keepers(&st, &t.name)?.join(", ")));
     }
     let rclone = match conf {
         None => None,
@@ -2597,8 +2668,11 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         ))
     } else if original != t.name && st.db.target(&t.name)?.is_some() {
         Some(format!("Target '{}' already exists", t.name))
-    } else if !original.is_empty() && original != t.name && !target_users(&st, &original)?.is_empty() {
-        Some("A target that is in use can't be renamed".to_string())
+    } else if !original.is_empty()
+        && original != t.name
+        && !(target_users(&st, &original)?.is_empty() && st.db.target_keepers(&original)?.is_empty())
+    {
+        Some("A target that is in use or holds backups can't be renamed".to_string())
     } else {
         None
     };
@@ -2619,7 +2693,13 @@ async fn target_delete(AxState(st): AxState<State>, Path(name): Path<String>) ->
     if !users.is_empty() {
         return Ok(back("/targets", None, Some(&format!("Target is still used by: {}", users.join(", ")))));
     }
+    // Nodes that kept backups there lose access to them; the dialog says so.
+    st.db.bump_revs_for_target(&name)?;
+    for node in st.db.target_keepers(&name)? {
+        st.db.unkeep_target(&node, &name)?;
+    }
     st.db.delete_target(&name)?;
+    st.poke.notify_one();
     Ok(back("/targets", Some(&format!("Target {name} deleted")), None))
 }
 
@@ -3414,6 +3494,10 @@ mod tests {
     }
 }
 
+/// Requests against the real router and database: what the UI promises has to hold.
+#[cfg(test)]
+mod flow_tests;
+
 /// Sample-data pages for the README screenshots (`docs/screenshots/render.sh`).
 #[cfg(test)]
 mod runs_tests {
@@ -3497,6 +3581,7 @@ mod runs_tests {
             newest_files: "12".into(),
             others: vec![],
             leftovers: vec![],
+            orphans: vec![],
             source: "home".into(),
             copies: vec![],
             running: false,

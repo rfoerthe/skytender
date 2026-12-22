@@ -18,6 +18,7 @@ The agent's scheduler now schedules **tasks**: every backup plan, plus three mai
 - Maintenance only starts **after the first successful backup** to that target. Until then, it shows "waiting for first backup".
 - Maintenance adopts the **strictest laptop conditions** of the plans using the target: AC power if any plan requires it, the highest battery level and the longest wake delay.
 - `forget` only works on snapshots of its own host and plan. Snapshots of deleted plans (unless deleted along with the plan, see below) and foreign snapshots are left untouched. A plan with retention 0/0/0/0 is never thinned out.
+- A target whose last plan on a node was deleted (keeping the backups) or moved stays in the node's configuration, so its snapshots can still be browsed and restored and its repo password stays in the emergency kit. It gets no maintenance. Deleting the target under Targets ends this.
 - Restores run immediately, even beyond `max_parallel_jobs` and in parallel with a backup. They only wait while maintenance is running in the same repo (`prune` takes an exclusive lock).
 
 ### Snapshot browser and restore (web UI)
