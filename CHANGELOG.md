@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-22
+
+### Summary
+Fixes for the server. “Overdue” alerts follow the plan's real schedule and wait for nodes that are
+offline, and the dashboard counts overdue plans. Backups you keep when deleting or moving a plan
+stay reachable, deleted sources and plans no longer come back, and saving a plan or target no longer
+drops settings that the form doesn't show. Only the server changed: update it and a standby; agents
+of 1.5.0 don't need this update. If a machine that should always be on fails, the first alert is now
+“unreachable”, after 168 hours by default: lower the limit under Settings if that is too late for
+you.
+
 ### Fixed
 - **No false “overdue” alerts for irregular schedules:** a plan for Mondays to Fridays was reported
   every Saturday, one for 9 to 17 o'clock every evening, and an hourly one with a time window every
@@ -546,7 +557,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/rfoerthe/skytender/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/rfoerthe/skytender/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/rfoerthe/skytender/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/rfoerthe/skytender/compare/v1.2.0...v1.3.0
