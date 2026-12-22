@@ -295,3 +295,74 @@ async fn forgotten_nodes_leave_nothing_behind() {
     assert_eq!(f.st.db.kept_targets("n1").unwrap(), ["a"]);
     assert_eq!(f.node().config_rev, running.rev);
 }
+
+/// As if the node had been paired a month ago.
+fn paired_long_ago(f: &Fixture) {
+    let c = rusqlite::Connection::open(crate::db_path(&f.st.data)).unwrap();
+    let then = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    assert_eq!(c.execute("UPDATE nodes SET paired_at = ?1", [then]).unwrap(), 1);
+}
+
+async fn alert_keys(f: &Fixture) -> Vec<String> {
+    crate::alerts::evaluate(&f.st).await;
+    f.st.db.open_alert_keys().unwrap()
+}
+
+/// The agent's last contact, with all plans' last success (and last contact) `days` ago.
+fn succeeded(f: &Fixture, days: i64) {
+    let mut s = f.status(&f.config(), true);
+    s.agent.plans.iter_mut().for_each(|p| p.last_success = Some(Utc::now() - chrono::Duration::days(days)));
+    f.contact(&s);
+}
+
+#[tokio::test]
+async fn new_and_changed_plans_are_not_overdue_yet() {
+    let f = setup();
+    paired_long_ago(&f);
+    f.post("/nodes/n1/plans/new", &format!("name=p&target=a&enabled=on&{PLAN_FORM}")).await;
+    f.sync(false);
+    assert!(alert_keys(&f).await.is_empty(), "just created");
+    assert!(f.get("/").await.contains("1 without a successful run yet"));
+
+    // renamed: the agent starts from scratch under the new name
+    f.post("/nodes/n1/plans/p", &format!("name=q&target=a&enabled=on&{PLAN_FORM}")).await;
+    f.sync(false);
+    assert!(alert_keys(&f).await.is_empty(), "just renamed");
+    assert!(f.st.db.plan_since("n1", "p").unwrap().is_none());
+
+    // switched on again after a long break
+    f.post("/nodes/n1/plans/q", &format!("name=q&target=a&{PLAN_FORM}")).await;
+    succeeded(&f, 20);
+    assert!(alert_keys(&f).await.is_empty(), "off");
+    f.post("/nodes/n1/plans/q", &format!("name=q&target=a&enabled=on&{PLAN_FORM}")).await;
+    succeeded(&f, 20);
+    assert!(alert_keys(&f).await.is_empty(), "just switched on");
+
+    // any other change doesn't put the alert off
+    let since = f.st.db.plan_since("n1", "q").unwrap();
+    assert!(since.is_some());
+    f.post("/nodes/n1/plans/q", &format!("name=q&target=a&enabled=on&tags=x&{PLAN_FORM}")).await;
+    assert_eq!(f.st.db.plan_since("n1", "q").unwrap(), since);
+}
+
+#[tokio::test]
+async fn dashboard_and_alerts_agree_on_overdue_plans() {
+    let f = setup();
+    paired_long_ago(&f);
+    f.put("plan", "p", plan("p", "a"));
+    succeeded(&f, 0);
+    assert!(alert_keys(&f).await.is_empty());
+    assert!(f.get("/").await.contains("all plans succeeded"));
+
+    succeeded(&f, 5);
+    assert_eq!(alert_keys(&f).await, ["overdue:n1:p"]);
+    let html = f.get("/").await;
+    assert!(!html.contains("all plans succeeded") && html.contains(r#"<div class="d bad">1 overdue</div>"#), "{html}");
+    assert!(html.contains("1 overdue</span>") && html.contains("0 ok</span>"), "{html}");
+    assert!(f.get("/nodes/n1").await.contains(r#"<span class="dot warn">overdue</span>"#));
+
+    // it recovers
+    succeeded(&f, 0);
+    assert!(alert_keys(&f).await.is_empty());
+    assert!(f.get("/").await.contains("all plans succeeded"));
+}

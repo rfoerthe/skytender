@@ -8,7 +8,8 @@
     <div class="d{% if kpis.online < kpis.paired %} bad{% endif %}" title="{{ kpis.offline_note }}">{{ kpis.offline_note }}</div></div>
   <div class="kpi"><div class="l"><svg class="i"><use href="#i-shield"/></svg>Plans healthy</div>
     <div class="v">{{ kpis.plans_ok }} <small>/ {{ kpis.plans_total }}</small></div>
-    {% if kpis.plans_bad > 0 %}<div class="d bad">{{ kpis.plans_bad }} failing</div>
+    {% if kpis.plans_bad > 0 %}<div class="d bad">{{ kpis.plans_bad }} failing{% if kpis.plans_overdue > 0 %}, {{ kpis.plans_overdue }} overdue{% endif %}</div>
+    {% else if kpis.plans_overdue > 0 %}<div class="d bad">{{ kpis.plans_overdue }} overdue</div>
     {% else if kpis.plans_total == 0 %}<div class="d">no backup plans yet</div>
     {% else if kpis.plans_ok == kpis.plans_total %}<div class="d good">all plans succeeded</div>
     {% else %}<div class="d">{{ kpis.plans_total - kpis.plans_ok }} without a successful run yet</div>{% endif %}</div>
@@ -51,6 +52,7 @@
         <td>{% if n.plans_total == 0 %}<span class="sub">none</span>{% else %}
           <span class="badge ok">{{ n.plans_ok }} ok</span>
           {% if n.plans_bad > 0 %}<span class="badge err">{{ n.plans_bad }} failed</span>{% endif %}
+          {% if n.plans_overdue > 0 %}<span class="badge warn">{{ n.plans_overdue }} overdue</span>{% endif %}
           <span class="sub">of {{ n.plans_total }}</span>{% endif %}</td>
         <td><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}"></i>{% endfor %}</span></td>
         <td><span class="dot {{ n.sync_class }}">{{ n.sync }}</span>

@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- **No false “overdue” alerts for irregular schedules:** a plan for Mondays to Fridays was reported
+  every Saturday, one for 9 to 17 o'clock every evening, and an hourly one with a time window every
+  night. A plan is now overdue half an interval after a slot it really missed; time during which its
+  window is closed doesn't count.
+- **New plans aren't overdue at once:** on a node paired some time ago, a new plan was reported
+  before its first run was due. The time now counts from when the plan was created, renamed, enabled
+  or got its current schedule or target.
+- **The dashboard counts overdue plans:** it said “all plans succeeded” next to an overdue alert.
+  Overdue plans now have a count of their own there and are marked on the node page.
 - **Kept backups stay reachable:** after deleting a target's last plan on a node with “Keep the
   backups”, or moving that plan to another target, the node no longer knew the old target: its
   snapshots couldn't be browsed or restored in the web UI, and the repo password disappeared from

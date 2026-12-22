@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS items (
     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL,
     PRIMARY KEY (node_id, kind, name)
 );
+CREATE TABLE IF NOT EXISTS plan_since (
+    node_id TEXT NOT NULL, plan TEXT NOT NULL, since TEXT NOT NULL,
+    PRIMARY KEY (node_id, plan)
+);
 CREATE TABLE IF NOT EXISTS jobs (
     node_id TEXT NOT NULL, id INTEGER NOT NULL, plan TEXT NOT NULL, status TEXT NOT NULL,
     started_at TEXT NOT NULL, body TEXT NOT NULL,
@@ -538,7 +542,7 @@ impl Db {
     /// stored about it, including its repo passwords. Its open alerts are closed.
     pub fn delete_node(&self, id: &str) -> Result<()> {
         let c = self.c();
-        for t in ["items", "jobs", "events", "secrets"] {
+        for t in ["items", "plan_since", "jobs", "events", "secrets"] {
             c.execute(&format!("DELETE FROM {t} WHERE node_id = ?1"), [id])?;
         }
         c.execute(
@@ -612,6 +616,41 @@ impl Db {
         self.c()
             .execute("DELETE FROM items WHERE node_id = ?1 AND kind = ?2 AND name = ?3", params![node, kind, name])?;
         Ok(())
+    }
+
+    /// Saves a Plan that replaces `old` (`None`: a new one).
+    pub fn save_plan(&self, node: &str, old: Option<&Plan>, plan: &Plan) -> Result<()> {
+        if let Some(old) = old.filter(|o| o.name != plan.name) {
+            self.delete_plan(node, &old.name)?;
+        }
+        self.put_item(node, "plan", &plan.name, plan)?;
+        let same = |o: &Plan| {
+            o.name == plan.name && o.schedule == plan.schedule && o.target == plan.target && o.enabled == plan.enabled
+        };
+        if !old.is_some_and(same) {
+            self.c().execute(
+                "INSERT INTO plan_since(node_id, plan, since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(node_id, plan) DO UPDATE SET since = excluded.since",
+                params![node, plan.name, ts(Utc::now())],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_plan(&self, node: &str, name: &str) -> Result<()> {
+        self.delete_item(node, "plan", name)?;
+        self.c().execute("DELETE FROM plan_since WHERE node_id = ?1 AND plan = ?2", [node, name])?;
+        Ok(())
+    }
+
+    /// Since when a Plan has had its name, schedule and target and has been enabled: before that,
+    /// no backup can be missing. `None` for Plans adopted from the agent or last changed in 1.5.0 or earlier.
+    pub fn plan_since(&self, node: &str, name: &str) -> Result<Option<DateTime<Utc>>> {
+        let since: Option<String> = self
+            .c()
+            .query_row("SELECT since FROM plan_since WHERE node_id = ?1 AND plan = ?2", [node, name], |r| r.get(0))
+            .optional()?;
+        Ok(parse_ts(since))
     }
 
     /// Keeps a target in the Node's configuration although no plan uses it (any more): backups
