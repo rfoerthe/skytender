@@ -23,8 +23,8 @@
         {%- endfor -%}
       </td>
       <td class="right">{{ n }}</td>
-      <td class="actions-cell"><a class="button small ghost" href="/targets/{{ t.name }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
-        <form method="post" action="/targets/{{ t.name }}/delete" class="inline"
+      <td class="actions-cell"><a class="button small ghost" href="/targets/{{ t.name|urlencode_strict }}"><svg class="i"><use href="#i-pencil"/></svg>Edit</a>
+        <form method="post" action="/targets/{{ t.name|urlencode_strict }}/delete" class="inline"
           data-confirm="{% if !kept.is_empty() %}It still holds backups of {{ kept }}. They can no longer be browsed or restored here, and their repo passwords disappear from the emergency kit – download it first (Settings). {% endif %}The data in the cloud storage stays untouched." data-confirm-title="Delete target {{ t.name }}?" data-confirm-ok="Delete target"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete</button></form></td>
     </tr>
   {% endfor %}

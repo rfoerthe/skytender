@@ -75,7 +75,7 @@ pub struct AppState {
     pub replica_poke: Notify,
     pub sessions: auth::Sessions,
     /// Alerts outside active mode (the DB is overwritten on a standby).
-    pub mem_alerts: Mutex<HashMap<String, String>>,
+    pub mem_alerts: Mutex<HashMap<String, db::Alert>>,
     /// Standby: active server last reached / last replication.
     pub active_seen: Mutex<Option<DateTime<Utc>>>,
     pub last_replica: Mutex<Option<DateTime<Utc>>>,

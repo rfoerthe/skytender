@@ -73,6 +73,7 @@ impl JobSpec {
             file_errors: 0,
             error,
             detail: None,
+            gave_up: false,
         }
     }
 
@@ -459,6 +460,18 @@ async fn prune_settled(
     }
 }
 
+/// `restic forget` for one plan. By default restic applies the rules to each combination of
+/// folders separately, so after a change of the source's paths the old snapshots would keep a full
+/// set of their own forever: all snapshots of the plan are one group.
+fn forget_args(host: &str, plan: &str, r: &skytender_proto::config::Retention) -> Vec<String> {
+    let mut args = vec!["forget".to_string(), "--host".into(), host.into(), "--tag".into(), format!("plan:{plan}")];
+    args.extend(["--group-by".into(), String::new()]);
+    for (rule, n) in [("daily", r.daily), ("weekly", r.weekly), ("monthly", r.monthly), ("yearly", r.yearly)] {
+        args.extend([format!("--keep-{rule}"), n.to_string()]);
+    }
+    args
+}
+
 /// `forget` for each plan with its retention, then a single `prune`.
 async fn run_prune(
     spec: &JobSpec,
@@ -474,24 +487,7 @@ async fn run_prune(
             kept_all.push(plan.clone()); // no rule → keep everything
             continue;
         }
-        let args: Vec<String> = [
-            "forget",
-            "--host",
-            &spec.node_name,
-            "--tag",
-            &format!("plan:{plan}"),
-            "--keep-daily",
-            &r.daily.to_string(),
-            "--keep-weekly",
-            &r.weekly.to_string(),
-            "--keep-monthly",
-            &r.monthly.to_string(),
-            "--keep-yearly",
-            &r.yearly.to_string(),
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+        let args = forget_args(&spec.node_name, plan, r);
         let mut n = 0;
         let run = run_unlocking(
             spec,
@@ -894,6 +890,16 @@ remote = "r""#,
             state_dir: "/var/lib/skytender".into(),
             secrets_dir: "/etc/skytender/secrets".into(),
         }
+    }
+
+    #[test]
+    fn retention_covers_all_snapshots_of_a_plan() {
+        let r = skytender_proto::config::Retention { daily: 7, weekly: 4, monthly: 12, yearly: 0 };
+        let args = forget_args("host", "docs", &r).join(" ");
+        assert_eq!(
+            args,
+            "forget --host host --tag plan:docs --group-by  --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 0"
+        );
     }
 
     #[test]

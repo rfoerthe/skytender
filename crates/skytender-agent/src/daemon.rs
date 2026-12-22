@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use skytender_pki::discovery::{Announcement, Announcer, UNPAIRED};
-use skytender_proto::api::{ConfigConflict, ManagedConfig, NodeStatus, RestoreRequest};
+use skytender_proto::api::{ConfigConflict, ManagedConfig, NodeStatus};
 use skytender_proto::config::Target;
 use skytender_proto::event::EventKind;
 use skytender_proto::status::{
-    AgentStatus, JobKind, JobRecord, JobStatus, PlanStatus, PowerInfo, Progress, RunningJob, Trigger,
+    AgentStatus, JobKind, JobRecord, JobStatus, PlanStatus, PowerInfo, Progress, RunningJob, Trigger, WaitingRestore,
 };
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
@@ -23,7 +23,7 @@ use crate::identity::Identity;
 use crate::job::{self, JobSpec, SharedProgress};
 use crate::restic;
 use crate::schedule::{Decision, blocked_by};
-use crate::store::{Deletion, Store};
+use crate::store::{Deletion, QueuedRestore, Store};
 use crate::{fmt_bytes, platform};
 
 const TICK: Duration = Duration::from_secs(15);
@@ -69,7 +69,8 @@ struct Daemon {
     store: Arc<Store>,
     running: HashMap<String, Running>,
     queue: Vec<String>,
-    restores: Vec<RestoreRequest>,
+    /// Restores that haven't started yet (row ID in the store).
+    restores: Vec<(i64, QueuedRestore)>,
     restore_seq: u64,
     /// Plans whose backups are to be deleted (row ID in the store); kept until done.
     deletions: Vec<(i64, Deletion)>,
@@ -200,6 +201,10 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
     if !deletions.is_empty() {
         tracing::info!(count = deletions.len(), "Unfinished backup deletions – resuming");
     }
+    let restores = store.restores()?;
+    if !restores.is_empty() {
+        tracing::info!(count = restores.len(), "Restores that were still waiting – resuming");
+    }
     let (done_tx, mut done_rx) = mpsc::unbounded_channel();
     let (shutdown_tx, _) = watch::channel(false);
 
@@ -208,7 +213,7 @@ pub async fn run(config_path: PathBuf) -> Result<()> {
         store,
         running: HashMap::new(),
         queue: Vec::new(),
-        restores: Vec::new(),
+        restores,
         restore_seq: 0,
         deletions,
         blocked: HashMap::new(),
@@ -286,12 +291,15 @@ impl Daemon {
         // 1. Restores: right away, just not in parallel with maintenance on the same repo.
         let mut i = 0;
         while i < self.restores.len() {
-            if self.maintenance_busy(&self.restores[i].target) {
+            if self.maintenance_busy(&self.restores[i].1.target.name) {
                 i += 1;
                 continue;
             }
-            let req = self.restores.remove(i);
-            self.start_restore(req, now);
+            let (id, r) = self.restores.remove(i);
+            self.start_restore(r, now);
+            if let Err(e) = self.store.remove_restore(id) {
+                tracing::error!("removing the started restore from the queue: {e:#}");
+            }
         }
 
         // 2. Deleting backups: needs the repo to itself, restores included.
@@ -470,13 +478,11 @@ impl Daemon {
         self.launch(spec, slot);
     }
 
-    fn start_restore(&mut self, req: RestoreRequest, now: DateTime<Utc>) {
-        let cfg = self.cfg.clone();
-        let Some(target) = cfg.cfg.target(&req.target) else { return };
+    fn start_restore(&mut self, r: QueuedRestore, now: DateTime<Utc>) {
         self.restore_seq += 1;
         let key = format!("restore:{}", self.restore_seq);
-        let mut spec = self.base_spec(JobKind::Restore, &key, target, Trigger::Manual, false, now);
-        spec.restore = Some(req);
+        let mut spec = self.base_spec(JobKind::Restore, &key, &r.target, Trigger::Manual, false, now);
+        spec.restore = Some(r.request);
         self.launch(spec, None);
     }
 
@@ -535,6 +541,7 @@ impl Daemon {
             }
             _ => {
                 if rec.status == JobStatus::Failed {
+                    rec.gave_up = true;
                     rec.error = Some(format!(
                         "{} – giving up. To try again, create the plan {} on {} again and delete it with its backups",
                         rec.error.as_deref().unwrap_or("failed"),
@@ -871,17 +878,27 @@ impl Daemon {
             }
             Request::Cancel { job_id, plan } => self.cancel(job_id, plan),
             Request::Restore { request } => {
-                if self.cfg.cfg.target(&request.target).is_none() {
+                let Some(target) = self.cfg.cfg.target(&request.target).cloned() else {
                     return Response::err(format!("unknown target '{}'", request.target));
-                }
+                };
                 let dest = request.destination.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| {
                     job::default_restore_dest(&self.cfg.restore_dir, &request.snapshot).display().to_string()
                 });
                 let mut request = *request;
                 request.destination = Some(dest.clone());
-                self.restores.push(request);
+                let name = target.name.clone();
+                let r = QueuedRestore { request, target, requested_at: Utc::now() };
+                let id = match self.store.add_restore(&r) {
+                    Ok(id) => id,
+                    Err(e) => return Response::err(format!("saving the request: {e:#}")),
+                };
+                self.restores.push((id, r));
                 self.tick().await;
-                Response::ok(format!("Restore to {dest} started"))
+                Response::ok(if self.restores.iter().any(|(i, _)| *i == id) {
+                    format!("Restore to {dest} is waiting: it starts as soon as the maintenance on {name} is finished")
+                } else {
+                    format!("Restore to {dest} started")
+                })
             }
             Request::DeleteBackups { plan, target } => {
                 let r = self.delete_backups(plan, &target);
@@ -989,6 +1006,7 @@ impl Daemon {
             rclone_tokens: Some(config::rclone_tokens_digest(&config::read_rclone_tokens(&self.cfg.state_dir))),
             remotes: self.remotes.0.clone(),
             last_event_seq: self.store.max_event_seq().unwrap_or(0),
+            event_log_id: self.store.event_log_id().unwrap_or_default(),
             seen_epoch: config::read_seen_epoch(&self.cfg.state_dir),
             secrets_fingerprint: self.secrets_fp.clone(),
             cert_not_after: self.identity.lock().unwrap_or_else(|e| e.into_inner()).cert_not_after(),
@@ -1057,6 +1075,16 @@ impl Daemon {
             power: self.power,
             running,
             plans,
+            waiting_restores: self
+                .restores
+                .iter()
+                .map(|(_, r)| WaitingRestore {
+                    target: r.target.name.clone(),
+                    snapshot: r.request.snapshot.clone(),
+                    destination: r.request.destination.clone().unwrap_or_default(),
+                    requested_at: r.requested_at,
+                })
+                .collect(),
         }
     }
 }

@@ -36,6 +36,7 @@ pub fn router(st: State) -> Router {
         .route("/nodes/{id}", get(node_page))
         .route("/p/nodes/{id}", get(node_partial))
         .route("/p/nodes/{id}/events", get(node_events_partial))
+        .route("/p/nodes/{id}/state", get(node_state_partial))
         .route("/p/nodes/{id}/plans/{name}/restic-ls", get(plan_restic_ls))
         .route("/nodes/{id}/pair", post(node_pair))
         .route("/nodes/{id}/settings", post(node_settings))
@@ -841,12 +842,17 @@ fn may_have_backups(st: &State, n: &NodeRow, p: &Plan) -> WebResult<bool> {
     if st.db.has_snapshot_runs(&n.id, &p.target)? {
         return Ok(true);
     }
-    let Some(s) = &n.status else { return Ok(true) };
-    Ok(s.agent.running.iter().any(|r| r.plan == p.name && r.target == p.target)
+    Ok(agent_may_have_run(n, p))
+}
+
+/// The agent's part of [`may_have_backups`]: can this plan have made a backup on its target?
+fn agent_may_have_run(n: &NodeRow, p: &Plan) -> bool {
+    let Some(s) = &n.status else { return true };
+    s.agent.running.iter().any(|r| r.plan == p.name && r.target == p.target)
         || s.agent
             .plans
             .iter()
-            .any(|x| x.name == p.name && x.target == p.target && (x.last_success.is_some() || !online(n))))
+            .any(|x| x.name == p.name && x.target == p.target && (x.last_success.is_some() || !online(n)))
 }
 
 /// Percent-encodes `s` for a URL path segment or query value.
@@ -949,9 +955,7 @@ fn event_view(e: &Event) -> EventView {
 fn alert_views(st: &State) -> Vec<AlertView> {
     let names: HashMap<String, String> =
         st.db.nodes().unwrap_or_default().into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
-    st.db
-        .open_alerts()
-        .unwrap_or_default()
+    crate::alerts::open(st)
         .into_iter()
         .map(|a| AlertView {
             kind: a.kind.clone(),
@@ -1001,6 +1005,8 @@ struct DashboardTpl {
 #[template(path = "node_body.html")]
 struct NodeBody {
     node: NodeView,
+    /// Restores that wait for maintenance: (target, destination, requested).
+    waiting: Vec<(String, String, When)>,
     plans: Vec<PlanView>,
     maint: Vec<MaintView>,
     targets: Vec<String>,
@@ -1112,6 +1118,23 @@ impl RunsQuery {
 /// Runs that need a look: failed, with unreadable files, or interrupted.
 const PROBLEM_STATUSES: [&str; 3] = ["failed", "warning", "interrupted"];
 
+/// The node page's line about its configuration, refreshed on its own; also part of `node.html`.
+#[derive(Template)]
+#[template(path = "node_state.html")]
+struct NodeStateTpl {
+    node: NodeView,
+    managed: bool,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<span id="node-online" hx-swap-oob="true" class="dot {% if online %}ok{% else %}warn{% endif %}">{% if online %}Online{% else %}Offline{% endif %}</span>"#,
+    ext = "html"
+)]
+struct NodeOnlineTpl {
+    online: bool,
+}
+
 #[derive(Template)]
 #[template(path = "node.html")]
 struct NodeTpl {
@@ -1165,6 +1188,8 @@ struct PlanFormTpl {
     /// Bandwidth settings of the saved plan that the form has no fields for.
     more_bandwidth: Vec<String>,
     f: PlanForm,
+    /// What saving would do to existing backups; asks to confirm it (empty: nothing to ask).
+    confirm: String,
 }
 
 /// Target, number of plans, hint about the remote (empty = fine), maintenance
@@ -1212,6 +1237,8 @@ struct TargetFormTpl {
     err: String,
     /// The saved target's own password file, which the form has no field for (empty: the default).
     password_file: String,
+    /// What saving would do to existing backups; asks to confirm it (empty: nothing to ask).
+    confirm: String,
     f: TargetForm,
     remotes: Vec<RemoteOption>,
 }
@@ -1251,13 +1278,13 @@ fn remote_options(conf: &[crate::rclone::Remote], current: &str) -> Vec<RemoteOp
     out
 }
 
-fn target_form(st: &State, original: String, err: String, f: TargetForm) -> WebResult {
+fn target_form(st: &State, original: String, err: String, confirm: String, f: TargetForm) -> WebResult {
     let conf = crate::rclone::load(st)?;
     let conf = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
     let remotes = remote_options(&conf, f.remote.trim());
     let password_file = st.db.target(&original)?.and_then(|t| t.password_file);
     let password_file = password_file.map(|p| p.display().to_string()).unwrap_or_default();
-    html(TargetFormTpl { nav: "targets", original, err, password_file, f, remotes })
+    html(TargetFormTpl { nav: "targets", original, err, password_file, confirm, f, remotes })
 }
 
 #[derive(Template)]
@@ -1448,8 +1475,10 @@ fn node_body(st: &State, n: &NodeRow, q: &RunsQuery) -> WebResult<String> {
     let maint = maint_views(n);
     let deleted = st.db.deleted_backups(&n.id)?;
     let (targets, kept_targets) = node_targets(st, n);
+    let waiting = n.status.iter().flat_map(|s| &s.agent.waiting_restores);
     Ok(NodeBody {
         node: node_view(st, n),
+        waiting: waiting.map(|r| (r.target.clone(), r.destination.clone(), When::at(Some(r.requested_at)))).collect(),
         jobs: st
             .db
             .jobs_page(&n.id, &filter, per_page, (runs_page - 1) * per_page)?
@@ -1569,6 +1598,13 @@ async fn node_page(
 async fn node_partial(AxState(st): AxState<State>, Path(id): Path<String>, Query(q): Query<RunsQuery>) -> WebResult {
     let n = load_node(&st, &id)?;
     Ok(Html(node_body(&st, &n, &q)?).into_response())
+}
+
+async fn node_state_partial(AxState(st): AxState<State>, Path(id): Path<String>) -> WebResult {
+    let n = load_node(&st, &id)?;
+    let online = NodeOnlineTpl { online: online(&n) }.render()?;
+    let state = NodeStateTpl { node: node_view(&st, &n), managed: n.config_rev > 0 }.render()?;
+    Ok(Html(state + &online).into_response())
 }
 
 async fn node_events_partial(
@@ -1715,7 +1751,8 @@ fn check_node_config(st: &State, n: &NodeRow, sources: Vec<Source>, plans: Vec<P
 }
 
 fn reserved(name: &str) -> bool {
-    matches!(name, "new" | "delete") || name.contains(':')
+    // a browser resolves "." and ".." in a link
+    matches!(name, "new" | "delete" | "." | "..") || name.contains(':')
 }
 
 // ------------------------------------------------------------------ Sources
@@ -1861,6 +1898,8 @@ struct PlanForm {
     bw_window: String,
     /// Remove the bandwidth settings that the form doesn't show.
     drop_more_bandwidth: Option<String>,
+    /// The user has read [`PlanFormTpl::confirm`].
+    confirmed: Option<String>,
     keep_daily: u32,
     keep_weekly: u32,
     keep_monthly: u32,
@@ -1889,6 +1928,7 @@ impl PlanForm {
             upload_kib: bw.and_then(|b| b.upload_kib).map(|k| k.to_string()).unwrap_or_default(),
             bw_window: bw.and_then(|b| b.window).map(|w| w.to_string()).unwrap_or_default(),
             drop_more_bandwidth: None,
+            confirmed: None,
             keep_daily: p.retention.daily,
             keep_weekly: p.retention.weekly,
             keep_monthly: p.retention.monthly,
@@ -1996,6 +2036,7 @@ fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -
         targets,
         selected_target,
         more_bandwidth,
+        confirm: String::new(),
         f,
     })
 }
@@ -2049,6 +2090,18 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
     };
     if let Some(e) = err {
         return html(plan_tpl(&st, &n, &original, e, f)?);
+    }
+    if f.confirmed.is_none()
+        && let Some(old) = old.as_ref().filter(|p| p.name != plan.name)
+        && (st.db.has_plan_snapshots(&id, &old.name, &old.target)? || agent_may_have_run(&n, old))
+    {
+        let confirm = format!(
+            "{} may have backups under this name on {}. They keep the old name: they can still be restored, but no \
+             retention applies to them any more, so they stay until you delete them (the dialog for deleting a plan \
+             on {} offers them). {} starts with a first backup of its own.",
+            old.name, old.target, old.target, plan.name
+        );
+        return html(PlanFormTpl { confirm, ..plan_tpl(&st, &n, &original, String::new(), f)? });
     }
     let mut done = format!("Plan {} saved", plan.name);
     if let Some(old) = old.as_ref().filter(|p| p.target != plan.target)
@@ -2396,6 +2449,8 @@ struct TargetForm {
     verify: String,
     #[serde(default)]
     verify_subset: String,
+    /// The user has read [`TargetFormTpl::confirm`].
+    confirmed: Option<String>,
 }
 
 impl TargetForm {
@@ -2411,6 +2466,7 @@ impl TargetForm {
             check: m.check.clone().unwrap_or_default(),
             verify: m.verify.clone().unwrap_or_default(),
             verify_subset: m.verify_subset.clone(),
+            confirmed: None,
         }
     }
 }
@@ -2448,6 +2504,22 @@ fn target_keepers(st: &State, name: &str) -> WebResult<Vec<String>> {
     for id in st.db.target_keepers(name)? {
         if !st.db.plans(&id)?.iter().any(|p| p.target == name) {
             out.push(st.db.node(&id)?.map(|n| n.display_name().to_string()).unwrap_or(id));
+        }
+    }
+    Ok(out)
+}
+
+/// Names of the nodes that may have backups on the target.
+fn nodes_with_backups(st: &State, target: &str) -> WebResult<Vec<String>> {
+    let kept = st.db.target_keepers(target)?;
+    let mut out = Vec::new();
+    for n in st.db.nodes()? {
+        let mut has = kept.contains(&n.id);
+        for p in st.db.plans(&n.id)?.iter().filter(|p| p.target == target) {
+            has = has || may_have_backups(st, &n, p)?;
+        }
+        if has {
+            out.push(n.display_name().to_string());
         }
     }
     Ok(out)
@@ -2663,12 +2735,12 @@ async fn target_new(AxState(st): AxState<State>) -> WebResult {
         maintenance: Maintenance::default(),
     });
     f.name.clear();
-    target_form(&st, String::new(), String::new(), f)
+    target_form(&st, String::new(), String::new(), String::new(), f)
 }
 
 async fn target_edit(AxState(st): AxState<State>, Path(name): Path<String>) -> WebResult {
     let t = st.db.target(&name)?.ok_or_else(|| WebError("Unknown target".into()))?;
-    target_form(&st, name, String::new(), TargetForm::from_target(&t))
+    target_form(&st, name, String::new(), String::new(), TargetForm::from_target(&t))
 }
 
 async fn target_create(st: AxState<State>, f: Form<TargetForm>) -> WebResult {
@@ -2688,7 +2760,7 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         base_path: f.base_path.trim().to_string(),
         connections: f.connections,
         pack_size_mib: f.pack_size_mib,
-        password_file: old.and_then(|t| t.password_file), // not in the form
+        password_file: old.as_ref().and_then(|t| t.password_file.clone()), // not in the form
         maintenance: Maintenance {
             prune: opt(&f.prune),
             check: opt(&f.check),
@@ -2744,7 +2816,23 @@ async fn save_target(AxState(st): AxState<State>, original: String, Form(f): For
         None
     };
     if let Some(e) = err {
-        return target_form(&st, original, e, TargetForm::from_target(&t));
+        return target_form(&st, original, e, String::new(), TargetForm::from_target(&t));
+    }
+    if f.confirmed.is_none()
+        && let Some(old) = old.filter(|o| o.repository("") != t.repository(""))
+    {
+        let nodes = nodes_with_backups(&st, &old.name)?;
+        if !nodes.is_empty() {
+            let confirm = format!(
+                "{} may have backups in {}:{}. They stay there, but Skytender only looks in the new place: it can no longer \
+                 show, restore or clean them up, and the next backup starts from scratch. This is right if you have \
+                 moved the repositories there yourself; otherwise create another target instead.",
+                nodes.join(", "),
+                old.remote,
+                old.base_path
+            );
+            return target_form(&st, original, String::new(), confirm, TargetForm::from_target(&t));
+        }
     }
     if !original.is_empty() && original != t.name {
         st.db.delete_target(&original)?;
@@ -2849,24 +2937,35 @@ struct SettingsForm {
     smtp_security: String,
     smtp_user: String,
     smtp_password: String,
+    /// Remove the saved password (an empty field keeps it).
+    smtp_password_clear: Option<String>,
     smtp_from: String,
     smtp_to: String,
     unreachable_hours: u32,
     fallback_minutes: u32,
 }
 
+impl SettingsForm {
+    fn smtp(&self, saved: Smtp) -> Smtp {
+        let password = match self.smtp_password.as_str() {
+            "" if self.smtp_password_clear.is_some() => String::new(),
+            "" => saved.password,
+            new => new.to_string(),
+        };
+        Smtp {
+            host: self.smtp_host.trim().into(),
+            port: self.smtp_port,
+            security: self.smtp_security.clone(),
+            user: self.smtp_user.trim().into(),
+            password,
+            from: self.smtp_from.trim().into(),
+            to: self.smtp_to.trim().into(),
+        }
+    }
+}
+
 async fn settings_save(AxState(st): AxState<State>, Form(f): Form<SettingsForm>) -> WebResult {
-    let old = crate::mail::load(&st.db)?;
-    let smtp = Smtp {
-        host: f.smtp_host.trim().into(),
-        port: f.smtp_port,
-        security: f.smtp_security,
-        user: f.smtp_user.trim().into(),
-        // empty field = keep the password unchanged
-        password: if f.smtp_password.is_empty() { old.password } else { f.smtp_password },
-        from: f.smtp_from.trim().into(),
-        to: f.smtp_to.trim().into(),
-    };
+    let smtp = f.smtp(crate::mail::load(&st.db)?);
     crate::mail::save(&st.db, &smtp)?;
     st.db.bump_all_paired()?; // agents get the SMTP settings for the mail fallback
     st.poke.notify_one();
@@ -2889,16 +2988,20 @@ async fn settings_history(AxState(st): AxState<State>, Form(f): Form<HistoryForm
     Ok(back("/settings", Some(&msg), None))
 }
 
-async fn settings_test_mail(AxState(st): AxState<State>) -> WebResult {
-    let smtp = crate::mail::load(&st.db)?;
-    Ok(
-        match crate::mail::send(&smtp, "[Skytender] Test message", "Email delivery from the Skytender server works.")
-            .await
-        {
-            Ok(()) => back("/settings", Some(&format!("Test email sent to {}", smtp.to)), None),
-            Err(e) => back("/settings", None, Some(&format!("Test email failed: {e:#}"))),
-        },
-    )
+/// Sends a test email with the settings in the form, saved or not.
+async fn settings_test_mail(AxState(st): AxState<State>, headers: HeaderMap, Form(f): Form<SettingsForm>) -> WebResult {
+    let smtp = f.smtp(crate::mail::load(&st.db)?);
+    let sent =
+        crate::mail::send(&smtp, "[Skytender] Test message", "Email delivery from the Skytender server works.").await;
+    let (class, msg) = match sent {
+        Ok(()) => ("ok", format!("Test email sent to {}", smtp.to)),
+        Err(e) => ("err", format!("Test email failed: {e:#}")),
+    };
+    if headers.contains_key("hx-request") {
+        let msg = askama::filters::escape(msg, askama::filters::Html).map(|m| m.to_string()).unwrap_or_default();
+        return Ok(toast(class, &msg));
+    }
+    Ok(if class == "ok" { back("/settings", Some(&msg), None) } else { back("/settings", None, Some(&msg)) })
 }
 
 // ------------------------------------------------------------------ Maintenance, snapshots, restore
@@ -3337,6 +3440,7 @@ mod tests {
                 original: String::new(),
                 err: String::new(),
                 password_file: String::new(),
+                confirm: String::new(),
                 f,
                 remotes: vec![],
             }
@@ -3385,6 +3489,7 @@ mod tests {
             original: "a".into(),
             err: String::new(),
             password_file: String::new(),
+            confirm: String::new(),
             f,
             remotes: vec![],
         }
@@ -3418,6 +3523,7 @@ mod tests {
             original: "usb".into(),
             err: String::new(),
             password_file: String::new(),
+            confirm: String::new(),
             remotes: remote_options(&[], &f.remote),
             f,
         }

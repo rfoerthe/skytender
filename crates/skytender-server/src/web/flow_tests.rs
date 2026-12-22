@@ -446,7 +446,11 @@ async fn plan_form_keeps_bandwidth_settings_it_does_not_show() {
     let (_, _, html) =
         f.request("POST", "/nodes/n1/plans/p", &format!("name=p&target=a&{PLAN_FORM}&upload_kib=x")).await;
     assert!(html.contains("is not a number") && html.contains("download limit 5000 KiB/s"), "{html}");
-    f.post("/nodes/n1/plans/p", &format!("name=q&target=a&{PLAN_FORM}&upload_kib=500&bw_window=09:00-17:00")).await;
+    f.post(
+        "/nodes/n1/plans/p",
+        &format!("name=q&target=a&confirmed=on&{PLAN_FORM}&upload_kib=500&bw_window=09:00-17:00"),
+    )
+    .await;
     assert_eq!(rules(&f, "q"), json!([changed, night]));
 
     // removed on request only
@@ -481,4 +485,208 @@ async fn target_form_keeps_the_password_file() {
     assert_eq!((t.connections, t.password_file), (8, Some("/etc/skytender/a.pw".into())));
     let (_, _, html) = f.request("POST", "/targets/a", &format!("name=a&{form}").replace("=8", "=0")).await;
     assert!(html.contains("1 to 64") && html.contains("/etc/skytender/a.pw"), "{html}");
+}
+
+const TARGET_FORM: &str = "connections=16&verify_subset=5%25";
+
+#[tokio::test]
+async fn names_with_special_characters_work_in_links() {
+    let f = setup();
+    let t: Target = serde_json::from_value(json!({"name": "t?1", "remote": "r"})).unwrap();
+    f.st.db.put_target(&t).unwrap();
+    f.put("source", "so#1", json!({"name": "so#1", "paths": ["/x"]}));
+    f.put("plan", "docs", plan("docs", "a"));
+    f.put("plan", "docs#1", json!({"name": "docs#1", "source": "so#1", "target": "t?1", "schedule": {"every": "24h"}}));
+    f.sync(true);
+    let html = f.get("/nodes/n1").await;
+    for link in [
+        r#"href="/nodes/n1/plans/docs%231""#,
+        r#"hx-post="/nodes/n1/plans/docs%231/run""#,
+        r#"href="/nodes/n1/sources/so%231""#,
+        r#"action="/nodes/n1/sources/so%231/delete""#,
+        r#"href="/nodes/n1/targets/t%3F1/snapshots""#,
+    ] {
+        assert!(html.contains(link), "{link}: {html}");
+    }
+    assert!(f.get("/nodes/n1/plans/docs%231").await.contains(r#"action="/nodes/n1/plans/docs%231""#));
+    assert!(f.get("/nodes/n1/sources/so%231").await.contains(r#"action="/nodes/n1/sources/so%231""#));
+    assert!(f.get("/targets/t%3F1").await.contains(r#"action="/targets/t%3F1""#));
+    let html = f.get("/targets").await;
+    assert!(html.contains(r#"href="/targets/t%3F1""#) && html.contains(r#"action="/targets/t%3F1/delete""#));
+    let form = format!("name=..&target=a&{PLAN_FORM}");
+    assert!(f.request("POST", "/nodes/n1/plans/new", &form).await.2.contains("Name is reserved"));
+}
+
+fn finished(id: i64, kind: &str, plan: &str, more: Value) -> skytender_proto::event::Event {
+    let mut job = json!({"id": id, "kind": kind, "plan": plan, "target": "a", "trigger": "manual", "initial": false,
+        "started_at": Utc::now(), "finished_at": Utc::now(), "status": "success", "exit_code": 0, "snapshot_id": null,
+        "files_new": null, "files_changed": null, "data_added": null, "data_added_packed": null,
+        "bytes_processed": null, "duration_secs": 1.0, "retries": 0, "file_errors": 0, "error": null});
+    job.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(json!({"seq": id, "ts": Utc::now(), "kind": "job_finished", "job": job})).unwrap()
+}
+
+#[test]
+fn a_reinstalled_agent_does_not_overwrite_earlier_runs() {
+    let f = setup();
+    let db = &f.st.db;
+    let fetch = |log: &str, plans: &[&str]| {
+        let since = db.next_events("n1", log, plans.len() as i64).unwrap();
+        let all = plans.iter().zip(1..).map(|(p, i)| finished(i, "backup", p, json!({})));
+        db.insert_events("n1", &all.filter(|e| e.seq > since).collect::<Vec<_>>()).unwrap();
+        db.set_event_seq("n1", plans.len() as i64).unwrap();
+        let mut runs: Vec<_> = db.recent_jobs("n1", 100).unwrap().into_iter().map(|j| (j.id, j.plan)).collect();
+        runs.sort();
+        let seqs: Vec<i64> = db.recent_events("n1", 100).unwrap().iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, (1..=runs.len() as i64).rev().collect::<Vec<_>>());
+        runs.into_iter().map(|(id, p)| format!("{id}{p}")).collect::<Vec<_>>().join(" ")
+    };
+    // an agent that doesn't send an ID yet
+    assert_eq!(fetch("", &["a", "a", "a"]), "1a 2a 3a");
+    assert_eq!(fetch("", &["b", "b"]), "1a 2a 3a 4b 5b", "reinstalled: counts from 1 again");
+    // its update keeps the database
+    assert_eq!(fetch("one", &["b", "b", "b"]), "1a 2a 3a 4b 5b 6b");
+    assert_eq!(fetch("one", &["b", "b", "b"]), "1a 2a 3a 4b 5b 6b", "nothing new");
+    // reinstalled again, and already further than before at the next contact
+    assert_eq!(fetch("two", &["c", "c", "c", "c"]), "1a 2a 3a 4b 5b 6b 7c 8c 9c 10c");
+    // an empty log isn't a new one for an agent without an ID
+    assert_eq!(db.next_events("n1", "", 0).unwrap(), 0);
+    assert_eq!(fetch("two", &["c", "c", "c", "c", "c"]), "1a 2a 3a 4b 5b 6b 7c 8c 9c 10c 11c");
+}
+
+#[tokio::test]
+async fn deletion_that_failed_for_good_raises_an_alert() {
+    let f = setup();
+    f.sync(true);
+    let failed = |id, gave_up: bool| {
+        let more = json!({"status": "failed", "error": "repo locked", "gave_up": gave_up});
+        f.st.db.insert_events("n1", &[finished(id, "delete", "delete:p", more)]).unwrap();
+    };
+    failed(1, false);
+    assert!(alert_keys(&f).await.is_empty(), "the agent tries again");
+    failed(2, true);
+    assert_eq!(alert_keys(&f).await, ["delete:n1:p:a"]);
+    assert!(f.get("/").await.contains("The backups of plan p on a couldn&#39;t be deleted on lap: repo locked"));
+    // a plan of that name takes care of them again
+    f.put("plan", "p", plan("p", "a"));
+    assert!(!alert_keys(&f).await.contains(&"delete:n1:p:a".to_string()));
+    f.st.db.delete_plan("n1", "p").unwrap();
+    assert_eq!(alert_keys(&f).await, ["delete:n1:p:a"]);
+    f.st.db.insert_events("n1", &[finished(3, "delete", "delete:p", json!({}))]).unwrap();
+    assert!(alert_keys(&f).await.is_empty(), "deleted at last");
+}
+
+#[tokio::test]
+async fn a_standby_shows_its_own_alerts() {
+    use crate::role::Mode;
+    let f = setup();
+    crate::alerts::raise(&f.st, "failed:n1:p", "failed", Some("n1"), Some("p"), "From the active server").await;
+    let mut role = f.st.role();
+    role.mode = Mode::Standby;
+    f.st.set_role(role.clone()).unwrap();
+    *crate::lock(&f.st.active_seen) = Some(Utc::now());
+    assert!(f.get("/").await.contains("From the active server"));
+
+    // the active server goes down; from then on the standby judges the nodes itself
+    *crate::lock(&f.st.active_seen) = Some(Utc::now() - chrono::Duration::days(1));
+    crate::alerts::raise(&f.st, "server:active", "server", None, None, "Active server unreachable").await;
+    crate::alerts::raise(&f.st, "cert:n1", "cert", Some("n1"), None, "Found by the standby").await;
+    let html = f.get("/").await;
+    assert!(html.contains("Active server unreachable") && html.contains("Found by the standby"), "{html}");
+    assert!(html.contains(r#"<a href="/nodes/n1">lap</a>"#) && !html.contains("From the active server"));
+
+    // and back
+    *crate::lock(&f.st.active_seen) = Some(Utc::now());
+    crate::alerts::clear(&f.st, "server:active").await;
+    crate::alerts::hand_back(&f.st);
+    let html = f.get("/").await;
+    assert!(html.contains("From the active server") && !html.contains("Found by the standby"), "{html}");
+
+    role.mode = Mode::Fenced;
+    f.st.set_role(role).unwrap();
+    crate::alerts::raise(&f.st, "server:fenced", "server", None, None, "Fenced itself").await;
+    let html = f.get("/").await;
+    assert!(html.contains("Fenced itself") && !html.contains("From the active server"));
+}
+
+#[tokio::test]
+async fn renaming_a_plan_with_backups_asks_first() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(false);
+    f.post("/nodes/n1/plans/p", &format!("name=q&target=a&{PLAN_FORM}")).await; // no backups yet
+    f.sync(true);
+    f.post("/nodes/n1/plans/q", &format!("name=q&target=a&tags=x&{PLAN_FORM}")).await; // same name
+    let form = format!("name=r&target=a&{PLAN_FORM}");
+    let (status, _, html) = f.request("POST", "/nodes/n1/plans/q", &form).await;
+    assert!(status == StatusCode::OK && html.contains("q may have backups under this name on a"), "{html}");
+    assert!(html.contains(r#"name="confirmed""#) && html.contains(r#"name="name" value="r""#), "{html}");
+    assert_eq!(f.st.db.plans("n1").unwrap()[0].name, "q");
+    f.post("/nodes/n1/plans/q", &format!("{form}&confirmed=on")).await;
+    assert_eq!(f.st.db.plans("n1").unwrap()[0].name, "r");
+}
+
+#[tokio::test]
+async fn moving_a_target_with_backups_asks_first() {
+    let f = setup();
+    let form = |base: &str| format!("name=a&remote=r&base_path={base}&{TARGET_FORM}");
+    let base = || f.st.db.target("a").unwrap().unwrap().base_path;
+    f.post("/targets/a", &form("one")).await; // unused
+    f.put("plan", "p", plan("p", "a"));
+    f.sync(true);
+    f.post("/targets/a", &form("one/")).await; // the same place
+    let (status, _, html) = f.request("POST", "/targets/a", &form("two")).await;
+    assert!(status == StatusCode::OK && html.contains("lap may have backups in r:one/"), "{html}");
+    assert!(html.contains(r#"name="confirmed""#) && html.contains(r#"name="base_path" value="two""#), "{html}");
+    assert_eq!(base(), "one/");
+    f.post("/targets/a", &format!("{}&confirmed=on", form("two"))).await;
+    assert_eq!(base(), "two");
+}
+
+#[tokio::test]
+async fn node_page_keeps_its_state_current() {
+    let f = setup();
+    f.put("plan", "p", plan("p", "a"));
+    let mut s = f.status(&f.config(), true);
+    s.agent.waiting_restores = vec![skytender_proto::status::WaitingRestore {
+        target: "a".into(),
+        snapshot: "abcdef12".into(),
+        destination: "/restore/x".into(),
+        requested_at: Utc::now(),
+    }];
+    f.contact(&s);
+    let html = f.get("/nodes/n1").await;
+    assert!(html.contains(r#"hx-get="/p/nodes/n1/state""#) && html.contains("Configuration up to date"), "{html}");
+    assert!(html.contains("waiting for the maintenance on a to finish") && html.contains("/restore/x"));
+    f.st.db.bump_rev("n1").unwrap();
+    f.st.db.contact_error("n1", "timeout").unwrap();
+    let state = f.get("/p/nodes/n1/state").await;
+    assert!(state.contains("Configuration pending") && state.contains("Last poll failed: timeout"), "{state}");
+    assert!(state.contains(r#"<span id="node-online" hx-swap-oob="true" class="dot warn">Offline</span>"#), "{state}");
+}
+
+#[tokio::test]
+async fn smtp_password_can_be_removed_and_tests_use_the_form() {
+    let f = setup();
+    let form = |host: &str, more: &str| {
+        format!(
+            "smtp_host={host}&smtp_port=1&smtp_security=none&smtp_user=u&smtp_from=a%40example.org\
+             &smtp_to=b%40example.org&unreachable_hours=168&fallback_minutes=1440&{more}"
+        )
+    };
+    let saved = || crate::mail::load(&f.st.db).unwrap();
+    f.post("/settings", &form("localhost", "smtp_password=pw")).await;
+    f.post("/settings", &form("localhost", "smtp_password=")).await;
+    assert_eq!(saved().password, "pw", "an empty field keeps it");
+    assert!(f.get("/settings").await.contains(r#"name="smtp_password_clear""#));
+
+    // the test goes to the server in the form; nothing listens there, and nothing is saved
+    let (_, location, _) =
+        f.request("POST", "/settings/test-mail", &form("127.0.0.1", "smtp_password=&smtp_password_clear=on")).await;
+    assert!(location.contains("Test%20email%20failed"), "{location}");
+    assert_eq!((saved().host.as_str(), saved().password.as_str()), ("localhost", "pw"));
+
+    f.post("/settings", &form("localhost", "smtp_password=&smtp_password_clear=on")).await;
+    assert_eq!(saved().password, "");
+    assert!(!f.get("/settings").await.contains(r#"name="smtp_password_clear""#));
 }

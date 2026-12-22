@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use skytender_proto::api::RestoreRequest;
 use skytender_proto::config::Target;
 use skytender_proto::event::{Event, EventKind};
 use skytender_proto::status::{JobKind, JobRecord, JobStatus, Trigger};
@@ -52,6 +53,15 @@ CREATE TABLE IF NOT EXISTS events (
     ts   TEXT NOT NULL,
     body TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO meta(key, value) VALUES ('event_log_id', lower(hex(randomblob(16))));
+CREATE TABLE IF NOT EXISTS restores (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS deletions (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL
@@ -85,6 +95,15 @@ pub struct Deletion {
     /// Earliest start (retry after a failure).
     pub not_before: DateTime<Utc>,
     pub failures: u32,
+}
+
+/// A restore that hasn't started yet. Kept here so that a restart of the agent doesn't lose it,
+/// and with its target, which may leave the configuration in the meantime.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QueuedRestore {
+    pub request: RestoreRequest,
+    pub target: Target,
+    pub requested_at: DateTime<Utc>,
 }
 
 pub struct Store {
@@ -319,6 +338,29 @@ impl Store {
         Ok(())
     }
 
+    pub fn add_restore(&self, r: &QueuedRestore) -> Result<i64> {
+        let c = self.conn();
+        c.execute("INSERT INTO restores(body) VALUES (?1)", [serde_json::to_string(r)?])?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn remove_restore(&self, id: i64) -> Result<()> {
+        self.conn().execute("DELETE FROM restores WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Restores that haven't started yet, oldest first.
+    pub fn restores(&self) -> Result<Vec<(i64, QueuedRestore)>> {
+        let c = self.conn();
+        let mut stmt = c.prepare("SELECT id, body FROM restores ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (id, body) = row?;
+            Ok((id, serde_json::from_str(&body).with_context(|| format!("restore {id} is corrupt"))?))
+        })
+        .collect()
+    }
+
     /// Deletions that aren't done yet, oldest first.
     pub fn deletions(&self) -> Result<Vec<(i64, Deletion)>> {
         let c = self.conn();
@@ -352,6 +394,11 @@ impl Store {
             out.push(Event { seq, ts: parse_ts(Some(t)).unwrap_or_default(), kind });
         }
         Ok(out)
+    }
+
+    /// Random ID of this database, see `NodeStatus::event_log_id`.
+    pub fn event_log_id(&self) -> Result<String> {
+        Ok(self.conn().query_row("SELECT value FROM meta WHERE key = 'event_log_id'", [], |r| r.get(0))?)
     }
 
     pub fn max_event_seq(&self) -> Result<i64> {
@@ -396,6 +443,7 @@ fn job_from_row(r: &Row<'_>) -> rusqlite::Result<JobRecord> {
         error: r.get(18)?,
         kind: r.get::<_, String>(19)?.parse().unwrap_or_default(),
         detail: r.get(20)?,
+        gave_up: false, // only told to the server, in the event
     })
 }
 
@@ -492,6 +540,34 @@ mod tests {
         assert_eq!(s.prune_events(30, 2).unwrap(), 3);
         assert_eq!(s.events_since(0, 100).unwrap().len(), 2);
     }
+    #[test]
+    fn restores_and_log_id_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let s = Store::open(&path).unwrap();
+        let log = s.event_log_id().unwrap();
+        assert_eq!(log.len(), 32);
+        let r = QueuedRestore {
+            request: RestoreRequest {
+                target: "t".into(),
+                snapshot: "abcdef12".into(),
+                include: vec!["/x".into()],
+                destination: Some("/r".into()),
+                overwrite: "never".into(),
+            },
+            target: toml::from_str("name = \"t\"\nremote = \"r\"").unwrap(),
+            requested_at: Utc::now(),
+        };
+        let id = s.add_restore(&r).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.restores().unwrap(), [(id, r)]);
+        s.remove_restore(id).unwrap();
+        assert!(s.restores().unwrap().is_empty());
+        assert_eq!(s.event_log_id().unwrap(), log);
+        assert_ne!(Store::open_in_memory().unwrap().event_log_id().unwrap(), log, "a new database has its own");
+    }
+
     #[test]
     fn deletions_survive_a_restart() {
         let d = tempfile::tempdir().unwrap();

@@ -327,8 +327,8 @@ pub async fn poll(st: &State, node_id: &str) -> Result<()> {
         }
     }
 
-    // fetch new events (agent DB is new → start over)
-    let mut since = if status.last_event_seq < node.event_seq { 0 } else { node.event_seq };
+    // fetch new events
+    let mut since = st.db.next_events(&node.id, &status.event_log_id, status.last_event_seq)?;
     loop {
         let evs: Vec<Event> =
             conn.json(Method::GET, &format!("/v1/events?since={since}&limit={EVENT_PAGE}"), None::<&()>).await?;

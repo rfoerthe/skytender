@@ -10,7 +10,7 @@ The agent's scheduler now schedules **tasks**: every backup plan, plus three mai
 
 | Task | Key | Default (cron, local time) | restic |
 |---|---|---|---|
-| Cleanup | `prune:<target>` | Sun 05:00 | `forget --host <node> --tag plan:<plan> --keep-daily/weekly/monthly/yearly` **per plan** with its retention, then a single `prune` |
+| Cleanup | `prune:<target>` | Sun 05:00 | `forget --host <node> --tag plan:<plan> --group-by '' --keep-daily/weekly/monthly/yearly` **per plan** with its retention, then a single `prune` |
 | Check | `check:<target>` | Wed 06:00 | `check` (structure) |
 | Data check | `verify:<target>` | 1st of the month 07:00 | `check --read-data-subset=5%` (downloads a sample) |
 
