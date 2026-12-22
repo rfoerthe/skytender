@@ -1162,6 +1162,8 @@ struct PlanFormTpl {
     targets: Vec<(String, String)>,
     /// The target the select starts on (the plan's, else the first one).
     selected_target: String,
+    /// Bandwidth settings of the saved plan that the form has no fields for.
+    more_bandwidth: Vec<String>,
     f: PlanForm,
 }
 
@@ -1208,6 +1210,8 @@ struct TargetFormTpl {
     nav: &'static str,
     original: String,
     err: String,
+    /// The saved target's own password file, which the form has no field for (empty: the default).
+    password_file: String,
     f: TargetForm,
     remotes: Vec<RemoteOption>,
 }
@@ -1251,7 +1255,9 @@ fn target_form(st: &State, original: String, err: String, f: TargetForm) -> WebR
     let conf = crate::rclone::load(st)?;
     let conf = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
     let remotes = remote_options(&conf, f.remote.trim());
-    html(TargetFormTpl { nav: "targets", original, err, f, remotes })
+    let password_file = st.db.target(&original)?.and_then(|t| t.password_file);
+    let password_file = password_file.map(|p| p.display().to_string()).unwrap_or_default();
+    html(TargetFormTpl { nav: "targets", original, err, password_file, f, remotes })
 }
 
 #[derive(Template)]
@@ -1853,6 +1859,8 @@ struct PlanForm {
     upload_kib: String,
     #[serde(default)]
     bw_window: String,
+    /// Remove the bandwidth settings that the form doesn't show.
+    drop_more_bandwidth: Option<String>,
     keep_daily: u32,
     keep_weekly: u32,
     keep_monthly: u32,
@@ -1880,6 +1888,7 @@ impl PlanForm {
             wake_delay: d(p.conditions.wake_delay),
             upload_kib: bw.and_then(|b| b.upload_kib).map(|k| k.to_string()).unwrap_or_default(),
             bw_window: bw.and_then(|b| b.window).map(|w| w.to_string()).unwrap_or_default(),
+            drop_more_bandwidth: None,
             keep_daily: p.retention.daily,
             keep_weekly: p.retention.weekly,
             keep_monthly: p.retention.monthly,
@@ -1889,7 +1898,8 @@ impl PlanForm {
         }
     }
 
-    fn to_plan(&self) -> Result<Plan, String> {
+    /// `old`: the saved plan, for the settings that the form doesn't show.
+    fn to_plan(&self, old: Option<&Plan>) -> Result<Plan, String> {
         let opt = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
         let dur = |s: &str, what: &str| -> Result<Option<std::time::Duration>, String> {
             opt(s).map(|v| humantime::parse_duration(&v).map_err(|e| format!("{what} '{v}': {e}"))).transpose()
@@ -1904,11 +1914,22 @@ impl PlanForm {
         let upload = opt(&self.upload_kib)
             .map(|v| v.parse::<u32>().map_err(|_| format!("Upload limit '{v}' is not a number")))
             .transpose()?;
-        let bandwidth = if upload.is_some() {
-            vec![BandwidthRule { window: window(&self.bw_window)?, upload_kib: upload, download_kib: None }]
-        } else {
-            vec![]
+        // the form shows the first rule without its download limit
+        let mut old_rules = old
+            .filter(|_| self.drop_more_bandwidth.is_none())
+            .map(|p| p.bandwidth.clone())
+            .unwrap_or_default()
+            .into_iter();
+        let old_first = old_rules.next();
+        let first = BandwidthRule {
+            window: window(&self.bw_window)?,
+            upload_kib: upload,
+            download_kib: old_first.as_ref().and_then(|r| r.download_kib),
         };
+        let empty = first.window.is_none() && first.upload_kib.is_none() && first.download_kib.is_none();
+        // an empty rule means "unlimited" and hides the ones after it: keep it only if it was there
+        let first = Some(first).filter(|f| !empty || old_first.as_ref() == Some(f));
+        let bandwidth = first.into_iter().chain(old_rules).collect();
         Ok(Plan {
             name: self.name.trim().to_string(),
             source: self.source.clone(),
@@ -1934,6 +1955,22 @@ impl PlanForm {
     }
 }
 
+/// The plan's bandwidth settings that the form has no fields for, in words.
+fn more_bandwidth(p: &Plan) -> Vec<String> {
+    let kib = |what: &str, k: Option<u32>| k.map(|k| format!("{what} limit {k} KiB/s"));
+    let first = p.bandwidth.first().and_then(|r| {
+        let limit = kib("download", r.download_kib)?;
+        Some(r.window.map_or(limit.clone(), |w| format!("{w}: {limit}")))
+    });
+    let rest = p.bandwidth.iter().skip(1).map(|r| {
+        let limits: Vec<String> =
+            kib("upload", r.upload_kib).into_iter().chain(kib("download", r.download_kib)).collect();
+        let limits = if limits.is_empty() { "unlimited".to_string() } else { limits.join(", ") };
+        format!("{}: {limits}", r.window.map_or("otherwise".to_string(), |w| w.to_string()))
+    });
+    first.into_iter().chain(rest).collect()
+}
+
 fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -> WebResult<PlanFormTpl> {
     let sources = st.db.sources(&n.id)?;
     let selected_source =
@@ -1946,6 +1983,8 @@ fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -
         .or(targets.first())
         .map(|(name, _)| name.clone())
         .unwrap_or_default();
+    let more_bandwidth =
+        st.db.plans(&n.id)?.iter().find(|p| p.name == original).map(more_bandwidth).unwrap_or_default();
     Ok(PlanFormTpl {
         nav: "dashboard",
         node_id: n.id.clone(),
@@ -1956,6 +1995,7 @@ fn plan_tpl(st: &State, n: &NodeRow, original: &str, err: String, f: PlanForm) -
         selected_source,
         targets,
         selected_target,
+        more_bandwidth,
         f,
     })
 }
@@ -1993,7 +2033,8 @@ async fn plan_update(st: AxState<State>, Path((id, name)): Path<(String, String)
 
 async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Form(f): Form<PlanForm>) -> WebResult {
     let n = load_node(&st, &id)?;
-    let plan = match f.to_plan() {
+    let old = st.db.plans(&id)?.into_iter().find(|p| p.name == original);
+    let plan = match f.to_plan(old.as_ref()) {
         Ok(p) => p,
         Err(e) => return html(plan_tpl(&st, &n, &original, e, f)?),
     };
@@ -2010,7 +2051,6 @@ async fn save_plan(AxState(st): AxState<State>, id: String, original: String, Fo
         return html(plan_tpl(&st, &n, &original, e, f)?);
     }
     let mut done = format!("Plan {} saved", plan.name);
-    let old = st.db.plans(&id)?.into_iter().find(|p| p.name == original);
     if let Some(old) = old.as_ref().filter(|p| p.target != plan.target)
         && may_have_backups(&st, &n, old)?
     {
@@ -2641,13 +2681,14 @@ async fn target_update(st: AxState<State>, Path(name): Path<String>, f: Form<Tar
 
 async fn save_target(AxState(st): AxState<State>, original: String, Form(f): Form<TargetForm>) -> WebResult {
     let opt = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    let old = st.db.target(&original)?;
     let t = Target {
         name: f.name.trim().to_string(),
         remote: f.remote.trim().trim_end_matches(':').to_string(),
         base_path: f.base_path.trim().to_string(),
         connections: f.connections,
         pack_size_mib: f.pack_size_mib,
-        password_file: None,
+        password_file: old.and_then(|t| t.password_file), // not in the form
         maintenance: Maintenance {
             prune: opt(&f.prune),
             check: opt(&f.check),
@@ -3291,9 +3332,16 @@ mod tests {
             ..Default::default()
         };
         let render = |f| {
-            TargetFormTpl { nav: "targets", original: String::new(), err: String::new(), f, remotes: vec![] }
-                .render()
-                .unwrap()
+            TargetFormTpl {
+                nav: "targets",
+                original: String::new(),
+                err: String::new(),
+                password_file: String::new(),
+                f,
+                remotes: vec![],
+            }
+            .render()
+            .unwrap()
         };
 
         let f = form("internxt", " internxt: ", "backups/");
@@ -3332,9 +3380,16 @@ mod tests {
             serde_json::from_str(r#"{"name":"a","remote":"a","base_path":"r","connections":16}"#).unwrap();
         assert_eq!(f.pack_size_mib, 16);
         let f = TargetForm { pack_size_mib: 64, ..f };
-        let html = TargetFormTpl { nav: "targets", original: "a".into(), err: String::new(), f, remotes: vec![] }
-            .render()
-            .unwrap();
+        let html = TargetFormTpl {
+            nav: "targets",
+            original: "a".into(),
+            err: String::new(),
+            password_file: String::new(),
+            f,
+            remotes: vec![],
+        }
+        .render()
+        .unwrap();
         assert!(html.contains(r#"name="pack_size_mib" min="4" max="128" value="64""#), "{html}");
     }
 
@@ -3362,6 +3417,7 @@ mod tests {
             nav: "targets",
             original: "usb".into(),
             err: String::new(),
+            password_file: String::new(),
             remotes: remote_options(&[], &f.remote),
             f,
         }

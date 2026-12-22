@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format is based on
   fails, the first alert is now “unreachable”, after 168 hours by default (see Settings).
 - **The dashboard counts overdue plans:** it said “all plans succeeded” next to an overdue alert.
   Overdue plans now have a count of their own there and are marked on the node page.
+- **Saving a plan or target keeps settings that the form doesn't show:** a plan lost its download
+  limits, all bandwidth rules after the first, and a time window without a limit; a target lost its
+  `password_file`, so nodes looked for the repo password in the wrong place. The forms now show these
+  settings and keep them; the bandwidth settings can be removed with a checkbox.
 - **Kept backups stay reachable:** after deleting a target's last plan on a node with “Keep the
   backups”, or moving that plan to another target, the node no longer knew the old target: its
   snapshots couldn't be browsed or restored in the web UI, and the repo password disappeared from

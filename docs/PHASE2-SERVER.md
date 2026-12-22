@@ -61,7 +61,7 @@ The **role check happens during the TLS handshake** (dedicated `ClientCertVerifi
 
 - **Overview:** alarms; nodes with reachability, plan summary, configuration state and running jobs; nodes awaiting approval (with a code field); foreign fleets. Refreshes every 10 s.
 - **Node:** plans with status, next scheduled run and blocks, "Back up now", running jobs with progress, recent runs (upload, Mbit/s, retries, snapshot), events, sources, node settings (parallel jobs, static address for nodes without mDNS). Refreshes every 5 s.
-- **Forms** for sources, plans (cron or "at least every", time-of-day window, laptop conditions, bandwidth, retention) and targets. **Settings:** SMTP, test email, alarm threshold, fleet info, CA certificate download, alarm history.
+- **Forms** for sources, plans (cron or "at least every", time-of-day window, laptop conditions, bandwidth, retention) and targets. Settings a form has no field for (further bandwidth rules, download limits, `password_file`) are shown and kept. **Settings:** SMTP, test email, alarm threshold, fleet info, CA certificate download, alarm history.
 - **Login** with an admin password (argon2). Session cookie `HttpOnly; Secure; SameSite=Strict`, sessions in memory only (log in again after a server restart).
 
 ## End-to-end test
