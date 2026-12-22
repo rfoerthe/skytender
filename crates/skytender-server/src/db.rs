@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::Serialize;
@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS targets (name TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS items (
     node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, body TEXT NOT NULL,
     PRIMARY KEY (node_id, kind, name)
+);
+CREATE TABLE IF NOT EXISTS absences (
+    node_id TEXT NOT NULL, gone TEXT NOT NULL, back TEXT NOT NULL,
+    PRIMARY KEY (node_id, gone)
 );
 CREATE TABLE IF NOT EXISTS plan_since (
     node_id TEXT NOT NULL, plan TEXT NOT NULL, since TEXT NOT NULL,
@@ -153,6 +157,9 @@ pub struct Alert {
     pub raised_at: DateTime<Utc>,
     pub cleared_at: Option<DateTime<Utc>>,
 }
+
+/// A Node not reached for this long was offline (shorter gaps, such as a reboot, don't count).
+const ABSENCE: TimeDelta = TimeDelta::minutes(10);
 
 /// Item kind of a target that a Node keeps without a plan, see [`Db::keep_target`].
 const KEPT_TARGET: &str = "kept_target";
@@ -472,13 +479,22 @@ impl Db {
     }
 
     pub fn contact_ok(&self, id: &str, s: &NodeStatus) -> Result<()> {
-        self.c().execute(
+        let now = Utc::now();
+        let c = self.c();
+        // back after an absence? (older ones no longer matter to any Plan)
+        c.execute(
+            "INSERT OR IGNORE INTO absences(node_id, gone, back)
+             SELECT id, last_contact, ?2 FROM nodes WHERE id = ?1 AND last_contact < ?3",
+            [id, &ts(now), &ts(now - ABSENCE)],
+        )?;
+        c.execute("DELETE FROM absences WHERE node_id = ?1 AND back < ?2", [id, &ts(now - TimeDelta::days(60))])?;
+        c.execute(
             "UPDATE nodes SET last_contact = ?2, last_error = NULL, status = ?3, name = ?4, version = ?5,
                  applied_rev = ?6, applied_epoch = ?7, managed = ?8
              WHERE id = ?1",
             params![
                 id,
-                ts(Utc::now()),
+                ts(now),
                 serde_json::to_string(s)?,
                 s.agent.node_name,
                 s.agent.version,
@@ -488,6 +504,14 @@ impl Db {
             ],
         )?;
         Ok(())
+    }
+
+    /// When the Node was offline (from, until), oldest first. An absence that hasn't ended isn't listed.
+    pub fn absences(&self, id: &str) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
+        let c = self.c();
+        let mut q = c.prepare("SELECT gone, back FROM absences WHERE node_id = ?1 ORDER BY gone")?;
+        let rows = q.query_map([id], |r| Ok((parse_ts(r.get(0)?), parse_ts(r.get(1)?))))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(|(a, b)| Some((a?, b?))).collect())
     }
 
     pub fn contact_error(&self, id: &str, err: &str) -> Result<()> {
@@ -542,7 +566,7 @@ impl Db {
     /// stored about it, including its repo passwords. Its open alerts are closed.
     pub fn delete_node(&self, id: &str) -> Result<()> {
         let c = self.c();
-        for t in ["items", "plan_since", "jobs", "events", "secrets"] {
+        for t in ["items", "plan_since", "absences", "jobs", "events", "secrets"] {
             c.execute(&format!("DELETE FROM {t} WHERE node_id = ?1"), [id])?;
         }
         c.execute(

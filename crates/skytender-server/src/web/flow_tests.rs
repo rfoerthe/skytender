@@ -366,3 +366,49 @@ async fn dashboard_and_alerts_agree_on_overdue_plans() {
     assert!(alert_keys(&f).await.is_empty());
     assert!(f.get("/").await.contains("all plans succeeded"));
 }
+
+/// Moves the last contact with the node into the past.
+fn last_contact(f: &Fixture, ago: chrono::Duration) {
+    let c = rusqlite::Connection::open(crate::db_path(&f.st.data)).unwrap();
+    assert_eq!(c.execute("UPDATE nodes SET last_contact = ?1", [(Utc::now() - ago).to_rfc3339()]).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn offline_node_is_not_overdue_until_it_had_time_to_catch_up() {
+    let f = setup();
+    paired_long_ago(&f);
+    f.put("plan", "p", plan("p", "a"));
+    let healthy = "all plans succeeded";
+
+    // switched off right after a backup, 5 days ago
+    succeeded(&f, 5);
+    last_contact(&f, chrono::Duration::days(5));
+    assert!(alert_keys(&f).await.is_empty(), "offline");
+    assert!(f.get("/").await.contains(healthy));
+
+    // back, but the backup hasn't run yet
+    succeeded(&f, 5);
+    assert_eq!(f.st.db.absences("n1").unwrap().len(), 1);
+    assert!(alert_keys(&f).await.is_empty(), "just back");
+    assert!(f.get("/").await.contains(healthy));
+
+    // still no backup after four hours online
+    let c = rusqlite::Connection::open(crate::db_path(&f.st.data)).unwrap();
+    let back = (Utc::now() - chrono::Duration::hours(4)).to_rfc3339();
+    assert_eq!(c.execute("UPDATE absences SET back = ?1", [back]).unwrap(), 1);
+    assert_eq!(alert_keys(&f).await, ["overdue:n1:p"]);
+    assert!(f.get("/").await.contains(r#"<div class="d bad">1 overdue</div>"#));
+
+    // the alert stays open when the node goes offline again, and closes with the next backup
+    last_contact(&f, chrono::Duration::minutes(30));
+    assert_eq!(alert_keys(&f).await, ["overdue:n1:p"]);
+    succeeded(&f, 0);
+    assert!(alert_keys(&f).await.is_empty());
+
+    // away for more than a week: reported once, as unreachable
+    last_contact(&f, chrono::Duration::days(8));
+    assert_eq!(alert_keys(&f).await, ["unreachable:n1"]);
+
+    f.st.db.delete_node("n1").unwrap();
+    assert!(f.st.db.absences("n1").unwrap().is_empty());
+}

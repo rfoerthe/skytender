@@ -52,7 +52,7 @@ The **role check happens during the TLS handshake** (dedicated `ClientCertVerifi
 | Alarm | Condition |
 |---|---|
 | `failed` | ≥ 2 failures in a row (with the last error message) |
-| `overdue` | no success by half an interval after a missed cron slot (daily → 36 h after the last run, weekly → 10.5 d, Mon–Fri → Monday 12 h after the slot) or for 3 × `every` (daily laptop → 72 h; longer if the time window is closed). Counted from when the plan was created, enabled or got its schedule or target, if that is later |
+| `overdue` | no success by half an interval after a missed cron slot (daily → 36 h after the last run, weekly → 10.5 d, Mon–Fri → Monday 12 h after the slot) or for 3 × `every` (daily laptop → 72 h; longer if the time window is closed). Counted from when the plan was created, enabled or got its schedule or target, if that is later. Not raised while the node is offline: `unreachable` covers that. If it was offline when the backup was due, it first gets 3 h online (added up over several sessions) to catch up |
 | `unreachable` | node not reached for more than 168 h (configurable in the UI) |
 | `remote` | rclone remote of a target in use is missing on the node |
 | `config` | configuration rejected or epoch conflict |
