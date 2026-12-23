@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- **Delete the history of a deleted target:** the runs of a target stay in the history when it is
+  deleted, and its plans and tasks stayed in the plan filter of “Recent runs” for good, because
+  failed runs and each plan's newest run are never cleaned up. The Targets page now lists such
+  targets; “Delete history” removes their runs and events on all nodes. This only needs the new
+  server.
+
 ## [1.6.0] - 2026-12-23
 
 ### Summary

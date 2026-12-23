@@ -32,6 +32,25 @@
 </table>
 {% endif %}
 
+{% if !former.is_empty() %}
+<section id="former-targets">
+  <h2>History of deleted targets</h2>
+  <p class="muted">These targets no longer exist, but their runs are still listed on the node pages and in the plan filter there.</p>
+  <table class="compact">
+    <thead><tr><th>Name</th><th>Nodes</th><th class="right">Runs</th><th>Last run</th><th></th></tr></thead>
+    <tbody>
+    {% for t in former %}
+      <tr>
+        <td><strong>{{ t.name }}</strong></td><td>{{ t.nodes }}</td><td class="right">{{ t.runs }}</td><td>{{ t.last_run }}</td>
+        <td class="actions-cell"><form method="post" action="/targets/{{ t.name|urlencode_strict }}/history/delete" class="inline"
+          data-confirm="{{ t.runs }} on {{ t.nodes }} and the events about this target are removed from the server for good. Data that may still be in the cloud storage stays untouched." data-confirm-title="Delete the run history of {{ t.name }}?" data-confirm-ok="Delete history"><button class="small danger"><svg class="i"><use href="#i-trash"/></svg>Delete history</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 <section class="card" id="rclone">
   <h2>rclone configuration {% if rclone.is_some() %}<span class="badge ok">centrally managed</span>{% else %}<span class="badge">local per node</span>{% endif %}</h2>
   {% if let Some(r) = rclone %}
