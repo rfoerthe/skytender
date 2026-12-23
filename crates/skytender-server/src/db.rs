@@ -161,6 +161,17 @@ pub struct Alert {
     pub cleared_at: Option<DateTime<Utc>>,
 }
 
+/// The runs left over from a target that no longer exists, see [`Db::former_targets`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormerTarget {
+    pub name: String,
+    /// IDs of the Nodes with runs on it.
+    pub nodes: Vec<String>,
+    pub runs: usize,
+    /// Start of the newest run.
+    pub last_run: Option<DateTime<Utc>>,
+}
+
 /// A Node not reached for this long was offline (shorter gaps, such as a reboot, don't count).
 const ABSENCE: TimeDelta = TimeDelta::minutes(10);
 
@@ -918,6 +929,39 @@ impl Db {
         let events = tx.execute("DELETE FROM events WHERE ts < ?1", [ts(before)])?;
         tx.commit()?;
         Ok((jobs, events))
+    }
+
+    /// Targets that no longer exist but that Nodes still have runs of. [`Db::prune_history`] never
+    /// removes these completely, so their plans and tasks would stay in the run filter for good.
+    pub fn former_targets(&self) -> Result<Vec<FormerTarget>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT json_extract(body, '$.target') AS target, json_group_array(DISTINCT node_id), COUNT(*), MAX(started_at)
+             FROM jobs WHERE target != '' AND target NOT IN (SELECT name FROM targets) GROUP BY target ORDER BY target",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(FormerTarget {
+                name: r.get(0)?,
+                nodes: from_json(&r.get::<_, String>(1)?)?,
+                runs: r.get::<_, i64>(2)? as usize,
+                last_run: parse_ts(r.get(3)?),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes all Nodes' runs on `target` and the events about it. Returns the number of runs.
+    pub fn delete_target_history(&self, target: &str) -> Result<usize> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let jobs = tx.execute("DELETE FROM jobs WHERE json_extract(body, '$.target') = ?1", [target])?;
+        // `job_finished` has the target in its job, the others have it at the top
+        tx.execute(
+            "DELETE FROM events WHERE COALESCE(json_extract(body, '$.job.target'), json_extract(body, '$.target')) = ?1",
+            [target],
+        )?;
+        tx.commit()?;
+        Ok(jobs)
     }
 
     #[cfg(test)]

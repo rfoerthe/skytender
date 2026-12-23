@@ -77,7 +77,7 @@ is down or the laptop is on the road.
   - Error messages expandable via an arrow
   - Events in a column of their own (next to plans and runs on wide screens, collapsible), without run starts and ends unless asked for, with "Load older"
   - Run history is cleaned up after a configurable time (Settings, default 180 days); failed runs and each plan's newest run are kept
-- **Targets page:** the restic repository each Node gets on a Target (e.g. `rclone:internxt:restic/<node ID>`) and the maintenance schedules in plain English.
+- **Targets page:** the restic repository each Node gets on a Target (e.g. `rclone:internxt:restic/<node ID>`) and the maintenance schedules in plain English. Runs of a deleted Target stay in the history until you remove them here with "Delete history".
 - **Forms** for Targets, Sources and Plans. Cron fields explain themselves while you type, and the Target form picks the rclone remote from a dropdown and previews the repository. Invalid input such as a malformed cron expression never reaches the Node.
 - **Central rclone.conf:** upload it under "Targets" (file or text) and view it with tokens and passwords hidden. The server stores it encrypted and distributes it to all Nodes; the page shows which remotes the Targets use and which Node has the current version. For OAuth tokens with a refresh token (kDrive), the server renews them itself and distributes only the valid access token – all Nodes share one token without locking each other out.
 - **Existing configuration is preserved:** When pairing, the server adopts the Plans already configured locally on an agent.

@@ -842,3 +842,42 @@ async fn smtp_password_can_be_removed_and_tests_use_the_form() {
     assert_eq!(saved().password, "");
     assert!(!f.get("/settings").await.contains(r#"name="smtp_password_clear""#));
 }
+
+#[tokio::test]
+async fn history_of_a_deleted_target_can_be_deleted() {
+    let f = setup();
+    let db = &f.st.db;
+    let started = json!({"seq": 1, "ts": Utc::now(), "kind": "job_started", "job_id": 2, "plan": "p", "target": "a",
+        "trigger": "manual", "initial": false});
+    let created = json!({"seq": 5, "ts": Utc::now(), "kind": "repo_initialized", "target": "b", "repository": "x"});
+    let events = [
+        serde_json::from_value(started).unwrap(),
+        finished(2, "backup", "p", json!({"status": "failed"})),
+        finished(3, "check", "check:a", json!({})),
+        finished(4, "backup", "p", json!({"target": "b"})), // the plan has moved
+        serde_json::from_value(created).unwrap(),
+        serde_json::from_value(json!({"seq": 6, "ts": Utc::now(), "kind": "woke", "slept_secs": 60})).unwrap(),
+    ];
+    db.insert_events("n1", &events).unwrap();
+    let runs = || db.recent_jobs("n1", 100).unwrap().len();
+
+    assert!(!f.get("/targets").await.contains("former-targets"), "both targets exist");
+    let (_, location, _) = f.request("POST", "/targets/a/history/delete", "").await;
+    assert!(location.contains("err=") && runs() == 3, "{location}");
+
+    let location = f.post("/targets/a/delete", "").await;
+    assert!(location.contains("run%20history%20is%20kept"), "{location}");
+    let html = f.get("/targets").await;
+    assert!(html.contains(r#"action="/targets/a/history/delete""#) && html.contains("2 runs on lap"), "{html}");
+    assert!(!html.contains("/targets/b/history/delete"));
+    assert!(f.get("/nodes/n1").await.contains("Check · a"));
+
+    let location = f.post("/targets/a/history/delete", "").await;
+    assert!(location.contains("2%20runs"), "{location}");
+    assert!(!f.get("/targets").await.contains("former-targets"));
+    let html = f.get("/nodes/n1").await;
+    assert!(!html.contains("Check · a") && html.contains(r#"<option value="p""#), "p has a run on b: {html}");
+    assert_eq!(runs(), 1);
+    let seqs: Vec<i64> = db.recent_events("n1", 100).unwrap().iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [6, 5, 4], "events about other targets and the node stay");
+}

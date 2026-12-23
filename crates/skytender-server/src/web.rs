@@ -68,6 +68,7 @@ pub fn router(st: State) -> Router {
         .route("/rclone/token", post(rclone_token))
         .route("/targets/{name}", get(target_edit).post(target_update))
         .route("/targets/{name}/delete", post(target_delete))
+        .route("/targets/{name}/history/delete", post(target_history_delete))
         .route("/settings", get(settings_page).post(settings_save))
         .route("/settings/test-mail", post(settings_test_mail))
         .route("/settings/history", post(settings_history))
@@ -1235,7 +1236,17 @@ struct TargetsTpl {
     nav: &'static str,
     flash: Flash,
     targets: Vec<TargetRow>,
+    former: Vec<FormerTargetView>,
     rclone: Option<RcloneView>,
+}
+
+/// A deleted target whose runs are still in the history.
+struct FormerTargetView {
+    name: String,
+    /// "1 run", "12 runs"
+    runs: String,
+    nodes: String,
+    last_run: When,
 }
 
 /// Central rclone.conf for display.
@@ -1561,12 +1572,10 @@ fn maint_badge(maint: &[MaintView]) -> Option<(&'static str, String)> {
 /// "Page 2 of 4 · 36 of 912 runs · 876 unchanged hidden"
 fn runs_summary(page: usize, pages: usize, shown: usize, total: usize, hidden: usize) -> String {
     let mut s = if pages > 1 { format!("Page {page} of {pages} · ") } else { String::new() };
-    let runs = |n: usize| if n == 1 { "run" } else { "runs" };
-    if shown == total {
-        s += &format!("{total} {}", runs(total));
-    } else {
-        s += &format!("{shown} of {total} {}", runs(total));
+    if shown != total {
+        s += &format!("{shown} of ");
     }
+    s += &runs_text(total);
     if hidden > 0 {
         s += &format!(" · {hidden} unchanged hidden");
     }
@@ -2796,6 +2805,29 @@ fn nodes_with_backups(st: &State, target: &str) -> WebResult<Vec<String>> {
     Ok(out)
 }
 
+fn runs_text(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "run" } else { "runs" })
+}
+
+fn former_targets(st: &State) -> WebResult<Vec<FormerTargetView>> {
+    let former = st.db.former_targets()?;
+    let names: HashMap<String, String> =
+        st.db.nodes()?.into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
+    Ok(former
+        .into_iter()
+        .map(|t| {
+            let mut nodes: Vec<String> = t.nodes.into_iter().map(|id| names.get(&id).cloned().unwrap_or(id)).collect();
+            nodes.sort();
+            FormerTargetView {
+                name: t.name,
+                runs: runs_text(t.runs),
+                nodes: nodes.join(", "),
+                last_run: When::at(t.last_run),
+            }
+        })
+        .collect())
+}
+
 async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>) -> WebResult {
     let conf = crate::rclone::load(&st)?;
     let remotes = conf.as_ref().map(|(c, _)| crate::rclone::remotes(c)).unwrap_or_default();
@@ -2897,7 +2929,8 @@ async fn targets_page(AxState(st): AxState<State>, Query(q): Query<TargetsQuery>
             })
         }
     };
-    html(TargetsTpl { nav: "targets", flash: Flash { msg: q.msg, err: q.err, kept: None }, targets, rclone })
+    let flash = Flash { msg: q.msg, err: q.err, kept: None };
+    html(TargetsTpl { nav: "targets", flash, targets, former: former_targets(&st)?, rclone })
 }
 
 /// The central rclone.conf in plain text (with the current tokens) for the edit switch on
@@ -3126,7 +3159,20 @@ async fn target_delete(AxState(st): AxState<State>, Path(name): Path<String>) ->
     }
     st.db.delete_target(&name)?;
     st.poke.notify_one();
-    Ok(back("/targets", Some(&format!("Target {name} deleted")), None))
+    let has_runs = st.db.former_targets()?.iter().any(|t| t.name == name);
+    let hint = if has_runs { ". Its run history is kept; you can delete it below." } else { "" };
+    Ok(back("/targets", Some(&format!("Target {name} deleted{hint}")), None))
+}
+
+/// Deletes the runs and events of a target that no longer exists.
+async fn target_history_delete(AxState(st): AxState<State>, Path(name): Path<String>) -> WebResult {
+    if st.db.target(&name)?.is_some() {
+        let err = format!("Target {name} still exists – its run history is kept");
+        return Ok(back("/targets", None, Some(&err)));
+    }
+    let runs = st.db.delete_target_history(&name)?;
+    tracing::info!(target_name = %name, runs, "run history of a deleted target removed");
+    Ok(back("/targets", Some(&format!("Run history of {name} deleted ({})", runs_text(runs))), None))
 }
 
 // ------------------------------------------------------------------ Settings
@@ -3884,7 +3930,8 @@ mod tests {
 
     #[test]
     fn rclone_conf_is_one_field_masked_until_edit() {
-        let tpl = |rclone| TargetsTpl { nav: "targets", flash: Flash::default(), targets: vec![], rclone };
+        let tpl =
+            |rclone| TargetsTpl { nav: "targets", flash: Flash::default(), targets: vec![], former: vec![], rclone };
         // No central config: the field is editable right away, with file upload and no switch.
         let html = tpl(None).render().unwrap();
         assert_eq!(html.matches(r#"<textarea name="content""#).count(), 1, "{html}");
