@@ -21,7 +21,7 @@
   {% endif %}
 </section>
 
-<section class="card">
+<section class="card" id="emergency-kit">
   <h2>Emergency kit</h2>
   <p>Contains all repo passwords and rclone configurations – enough to restore any backup without Skytender. Encrypted with a passphrase; keep it offline (password manager, printout). Open it with <code>skytender kit open &lt;file&gt;</code>.</p>
   {% if !secrets.is_empty() %}

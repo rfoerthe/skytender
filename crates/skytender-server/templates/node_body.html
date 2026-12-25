@@ -16,7 +16,7 @@
 <section>
   <h2>Plans <a class="button small secondary" href="/nodes/{{ node.id }}/plans/new"><svg class="i"><use href="#i-plus"/></svg>Plan</a></h2>
   {% if plans.is_empty() %}
-  <div class="empty"><svg class="i"><use href="#i-clock"/></svg><strong>No backup plans yet</strong>
+  <div class="empty"><img src="{{ crate::web::asset_url("art/clock.svg")|safe }}" alt="" width="64" height="64"><strong>No backup plans yet</strong>
     <p>A plan says which source is backed up to which target, and when. It needs a source on this node (below) and a target.</p>
     <a class="button" href="/nodes/{{ node.id }}/plans/new"><svg class="i"><use href="#i-plus"/></svg>Create a plan</a></div>
   {% else %}

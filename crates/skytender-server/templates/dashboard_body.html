@@ -3,20 +3,28 @@
   <button class="small danger"><svg class="i"><use href="#i-x"/></svg>Forget</button></form>{% endmacro %}
 
 <div class="kpis">
-  <div class="kpi"><div class="l"><svg class="i"><use href="#i-server"/></svg>Nodes online</div>
+  <div class="kpi">
+    <img src="{{ crate::web::asset_url("art/server.svg")|safe }}" alt="">
+    <div class="l">Nodes online</div>
     <div class="v">{{ kpis.online }} <small>/ {{ kpis.paired }}</small></div>
     <div class="d{% if kpis.online < kpis.paired %} bad{% endif %}" title="{{ kpis.offline_note }}">{{ kpis.offline_note }}</div></div>
-  <div class="kpi"><div class="l"><svg class="i"><use href="#i-shield"/></svg>Healthy plans</div>
+  <div class="kpi">
+    <img src="{{ crate::web::asset_url("art/shield.svg")|safe }}" alt="">
+    <div class="l">Healthy plans</div>
     <div class="v">{{ kpis.plans_ok }} <small>/ {{ kpis.plans_total }}</small></div>
     {% if kpis.plans_bad > 0 %}<div class="d bad">{{ kpis.plans_bad }} failing{% if kpis.plans_overdue > 0 %}, {{ kpis.plans_overdue }} overdue{% endif %}</div>
     {% else if kpis.plans_overdue > 0 %}<div class="d bad">{{ kpis.plans_overdue }} overdue</div>
     {% else if kpis.plans_total == 0 %}<div class="d">no backup plans yet</div>
     {% else if kpis.plans_ok == kpis.plans_total %}<div class="d good">all plans succeeded</div>
     {% else %}<div class="d">{{ kpis.plans_total - kpis.plans_ok }} without a successful run yet</div>{% endif %}</div>
-  <div class="kpi"><div class="l"><svg class="i"><use href="#i-upload"/></svg>Uploaded (24 h)</div>
+  <div class="kpi">
+    <img src="{{ crate::web::asset_url("art/upload.svg")|safe }}" alt="">
+    <div class="l">Uploaded (24 h)</div>
     <div class="v">{{ kpis.uploaded_value }} <small>{{ kpis.uploaded_unit }}</small></div>
     <div class="d">{{ kpis.uploaded_note }}</div></div>
-  <div class="kpi"><div class="l"><svg class="i"><use href="#i-clock"/></svg>Oldest last success</div>
+  <div class="kpi">
+    <img src="{{ crate::web::asset_url("art/clock.svg")|safe }}" alt="">
+    <div class="l">Oldest last success</div>
     <div class="v">{{ kpis.oldest_value }} <small>{{ kpis.oldest_unit }}</small></div>
     <div class="d" title="{{ kpis.oldest_note }}">{{ kpis.oldest_note }}</div></div>
 </div>
@@ -52,7 +60,7 @@
     {% endif %}
   </header>
   {% if paired.is_empty() %}
-  <div class="empty"><svg class="i"><use href="#i-server"/></svg><strong>No paired nodes yet</strong>
+  <div class="empty"><img src="{{ crate::web::asset_url("art/server.svg")|safe }}" alt="" width="64" height="64"><strong>No paired nodes yet</strong>
     <p>Install the Skytender agent on a machine in this network. It announces itself and appears below under “Awaiting approval”, where you pair it with its pairing code.</p></div>
   {% else %}
   <table class="nodes">

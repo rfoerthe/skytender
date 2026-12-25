@@ -3,6 +3,7 @@
 {% block bare %}
 <div class="login-wrap">
 <div class="login">
+  <img class="login-art" src="{{ crate::web::asset_url("art/lighthouse.svg")|safe }}" alt="">
   <div class="brand"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#brand-mark"/></svg>Skytender</div>
   {% if !err.is_empty() %}<div class="flash err">{{ err }}</div>{% endif %}
   <form method="post" action="/login">
