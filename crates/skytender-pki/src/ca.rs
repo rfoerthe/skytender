@@ -94,6 +94,8 @@ impl FleetCa {
         p.distinguished_name.push(DnType::CommonName, format!("Skytender Web UI {name}"));
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        // Strict X.509 clients require the issuer's key identifier on leaf certificates.
+        p.use_authority_key_identifier_extension = true;
         let now = time_now();
         p.not_before = now - time::Duration::days(1);
         // browsers accept at most ~398 days
@@ -153,6 +155,32 @@ mod tests {
         ca.verifies(&cert).unwrap();
         let other = FleetCa::generate("other").unwrap();
         assert!(other.verifies(&cert).is_err());
+    }
+
+    #[test]
+    fn web_certificate_identifies_its_issuing_ca() {
+        use x509_parser::extensions::ParsedExtension;
+
+        let ca = FleetCa::generate("test").unwrap();
+        let ca_der = ca.der().unwrap();
+        let (_, issuer) = x509_parser::parse_x509_certificate(&ca_der).unwrap();
+        let subject_id = issuer
+            .extensions()
+            .iter()
+            .find_map(|ext| match ext.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(id) => Some(id),
+                _ => None,
+            })
+            .unwrap();
+
+        let (web, _) = ca.issue_web("srv", &["backup.lan.internal".into()], &[]).unwrap();
+        let web_der = identity::pem_to_der(&web).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(&web_der).unwrap();
+        let authority_id = cert.extensions().iter().find_map(|ext| match ext.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(id) => id.key_identifier.as_ref(),
+            _ => None,
+        });
+        assert_eq!(authority_id, Some(subject_id));
     }
 
     #[test]
