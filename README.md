@@ -87,6 +87,8 @@ sudo skytender server setup --name home
 
 Save the admin password shown during setup. Open `https://<server>:8443` with your
 server's hostname and sign in. The server starts automatically at boot.
+For a full LAN name such as `backup.lan.internal`, see [web certificate names](docs/ROLLOUT.md#web-certificate-names)
+for automatic discovery, the `SKYTENDER_WEB_FQDN` override and how to trust the fleet CA.
 
 <details>
 <summary>Sign-in screen</summary>
