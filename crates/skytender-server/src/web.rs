@@ -291,7 +291,7 @@ fn status_label(s: Option<JobStatus>) -> (&'static str, &'static str) {
 }
 
 fn online(n: &NodeRow) -> bool {
-    n.last_contact.is_some_and(|t| (Utc::now() - t).num_seconds() < 120) && n.last_error.is_none()
+    n.last_contact.is_some_and(|t| (Utc::now() - t).num_seconds() < crate::ONLINE_SECS) && n.last_error.is_none()
 }
 
 // ------------------------------------------------------------------ View models
@@ -313,10 +313,19 @@ struct NodeView {
     plans_ok: usize,
     plans_bad: usize,
     plans_overdue: usize,
-    plans_total: usize,
+    plans: Vec<PlanSummary>,
     running: Vec<RunView>,
     /// Last runs, oldest first, padded to [`HISTORY_LEN`] (dashboard strip).
     history: Vec<HistCell>,
+}
+
+/// Health of an enabled plan, shared by the dashboard totals and the node inspector.
+struct PlanSummary {
+    name: String,
+    target: String,
+    last_success: When,
+    status: &'static str,
+    class: &'static str,
 }
 
 /// Number of runs shown in a node's history strip.
@@ -355,10 +364,38 @@ struct RunView {
     /// What the percentage counts, after the "%".
     percent_of: &'static str,
     detail: String,
+    speed: Option<String>,
+    chart: Option<RateChart>,
     initial: bool,
     cancelling: bool,
     /// What stopping the job does (text of the confirm dialog).
     stop_note: &'static str,
+}
+
+/// SVG coordinates of the readings between the first and most recent poll.
+/// Keep real time intervals even when a manual poll interrupts the usual cadence.
+struct RateChart {
+    points: String,
+    span: String,
+    peak: String,
+}
+
+fn rate_chart(samples: &[(i64, f64)]) -> Option<RateChart> {
+    let span = samples.last()?.0 - samples.first()?.0;
+    if span <= 0 {
+        return None;
+    }
+    let peak = samples.iter().map(|(_, v)| *v).fold(0.0, f64::max);
+    let points = samples
+        .iter()
+        .map(|(t, v)| {
+            let x = 600.0 * (t - samples[0].0) as f64 / span as f64;
+            let y = if peak > 0.0 { 80.0 - 76.0 * v / peak } else { 80.0 };
+            format!("{x:.1},{y:.1}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(RateChart { points, span: fmt_secs(span as u64), peak: format!("{peak:.1} Mbit/s") })
 }
 
 struct PlanView {
@@ -427,6 +464,24 @@ struct AlertView {
     since: When,
 }
 
+impl AlertView {
+    fn title(&self) -> &str {
+        match self.kind.as_str() {
+            "failed" => "Backup failed",
+            "overdue" => "Backup overdue",
+            "unreachable" => "Node unreachable",
+            "remote" => "Remote missing",
+            "config" => "Configuration rejected",
+            "rclone" => "Token refresh failed",
+            "cert" => "Certificate alert",
+            "version" => "restic update required",
+            "delete" => "Deletion failed",
+            "server" => "Server alert",
+            other => other,
+        }
+    }
+}
+
 struct SimpleNode {
     id: String,
     name: String,
@@ -450,32 +505,46 @@ fn sync_state(n: &NodeRow, epoch: u64) -> (String, &'static str) {
 fn node_view(st: &State, n: &NodeRow) -> NodeView {
     let epoch = st.db.epoch().unwrap_or(1);
     let (sync, sync_class) = sync_state(n, epoch);
-    let (mut ok, mut bad, mut overdue, mut total) = (0, 0, 0, 0);
+    let (mut ok, mut bad, mut overdue) = (0, 0, 0);
+    let mut plans = Vec::new();
     let mut running = Vec::new();
     if let Some(s) = &n.status {
-        for p in plan_defs(st, n).iter().filter(|p| p.enabled) {
-            total += 1;
-            let ps = plan_status(n, p);
+        for p in plan_defs(st, n).into_iter().filter(|p| p.enabled) {
+            let ps = plan_status(n, &p);
             let last_success = ps.and_then(|x| x.last_success);
-            if ps.is_some_and(|x| x.consecutive_failures > 0 || x.last_status == Some(JobStatus::Failed)) {
-                bad += 1;
-            } else if crate::alerts::is_overdue(&st.db, n, p, last_success) {
-                overdue += 1;
-            } else if last_success.is_some() {
-                ok += 1;
-            }
+            let (status, class) =
+                if ps.is_some_and(|x| x.consecutive_failures > 0 || x.last_status == Some(JobStatus::Failed)) {
+                    bad += 1;
+                    ("Failed", "err")
+                } else if crate::alerts::is_overdue(&st.db, n, &p, last_success) {
+                    overdue += 1;
+                    ("Overdue", "warn")
+                } else if last_success.is_some() {
+                    ok += 1;
+                    ("Healthy", "ok")
+                } else {
+                    ("Pending", "muted")
+                };
+            plans.push(PlanSummary {
+                name: p.name,
+                target: p.target,
+                last_success: When::at(last_success),
+                status,
+                class,
+            });
         }
         running = s.agent.running.iter().map(run_view).collect();
     }
-    let history = history_cells(st, n, running.len());
+    let online = online(n);
+    let history = history_cells(st, n, if online { running.len() } else { 0 });
     NodeView {
         id: n.id.clone(),
         name: n.display_name().to_string(),
-        os: n.os.clone(),
+        os: os_label(&n.os).into(),
         version: n.version.clone(),
         icon: os_icon(&n.os),
         addr: n.static_addr.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| n.addrs.join(", ")),
-        online: online(n),
+        online,
         last_contact: When::at(n.last_contact),
         error: n.last_error.clone().unwrap_or_default(),
         sync,
@@ -483,9 +552,18 @@ fn node_view(st: &State, n: &NodeRow) -> NodeView {
         plans_ok: ok,
         plans_bad: bad,
         plans_overdue: overdue,
-        plans_total: total,
+        plans,
         running,
         history,
+    }
+}
+
+fn os_label(os: &str) -> &str {
+    match os {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        _ => os,
     }
 }
 
@@ -534,7 +612,7 @@ fn age_parts(t: DateTime<Utc>) -> (String, &'static str) {
     }
 }
 
-fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
+fn kpis(st: &State, views: &[NodeView]) -> Kpis {
     let offline: Vec<&str> = views.iter().filter(|v| !v.online).map(|v| v.name.as_str()).collect();
     let offline_note = match offline.len() {
         0 if views.is_empty() => "no nodes paired yet".into(),
@@ -545,7 +623,7 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
     let plans_ok = views.iter().map(|v| v.plans_ok).sum();
     let plans_bad: usize = views.iter().map(|v| v.plans_bad).sum();
     let plans_overdue = views.iter().map(|v| v.plans_overdue).sum();
-    let plans_total = views.iter().map(|v| v.plans_total).sum();
+    let plans_total = views.iter().map(|v| v.plans.len()).sum();
 
     let jobs = st.db.jobs_since(Utc::now() - chrono::Duration::hours(24)).unwrap_or_default();
     let backups: Vec<&JobRecord> = jobs.iter().filter(|j| j.kind == JobKind::Backup).collect();
@@ -561,29 +639,12 @@ fn kpis(st: &State, paired: &[&NodeRow], views: &[NodeView]) -> Kpis {
     }
 
     // The enabled backup plan whose last success lies furthest back ("never" wins).
-    let mut oldest: Option<(Option<DateTime<Utc>>, String)> = None;
-    for n in paired {
-        for p in plan_defs(st, n).iter().filter(|p| p.enabled && n.status.is_some()) {
-            let last_success = plan_status(n, p).and_then(|x| x.last_success);
-            let older = match &oldest {
-                None => true,
-                Some((cur, _)) => match (last_success, cur) {
-                    (None, Some(_)) => true,
-                    (Some(a), Some(b)) => a < *b,
-                    _ => false,
-                },
-            };
-            if older {
-                oldest = Some((last_success, format!("{} / {}", n.display_name(), p.name)));
-            }
-        }
-    }
+    let oldest = views.iter().flat_map(|n| n.plans.iter().map(move |p| (n, p))).min_by_key(|(_, p)| p.last_success.t);
     let (oldest_value, oldest_unit, oldest_note) = match oldest {
         None => ("–".into(), "", "no backup plans".into()),
-        Some((None, what)) => ("never".into(), "", what),
-        Some((Some(t), what)) => {
-            let (v, u) = age_parts(t);
-            (v, u, what)
+        Some((node, plan)) => {
+            let (v, u) = plan.last_success.t.map(age_parts).unwrap_or_else(|| ("never".into(), ""));
+            (v, u, format!("{} / {}", node.name, plan.name))
         }
     };
     Kpis {
@@ -612,19 +673,15 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
                 format!("{step} · {} / {} · running for {}", p.files_done, p.total_files, fmt_secs(p.seconds_elapsed)),
             ),
             Some(step) => (None, format!("{step} … · running for {}", fmt_secs(p.seconds_elapsed))),
-            None => {
-                let speed = p.transfer.map(|t| format!(" · uploading at {}", skytender_agent::fmt_transfer(&t)));
-                (
-                    percent(p),
-                    format!(
-                        "{} / {}{} · running for {}",
-                        skytender_agent::fmt_bytes(p.bytes_done),
-                        skytender_agent::fmt_bytes(p.total_bytes),
-                        speed.unwrap_or_default(),
-                        fmt_secs(p.seconds_elapsed)
-                    ),
-                )
-            }
+            None => (
+                percent(p),
+                format!(
+                    "{} / {} · running for {}",
+                    skytender_agent::fmt_bytes(p.bytes_done),
+                    skytender_agent::fmt_bytes(p.total_bytes),
+                    fmt_secs(p.seconds_elapsed)
+                ),
+            ),
         },
         None => (None, "starting …".into()),
     };
@@ -650,6 +707,13 @@ fn run_view(r: &skytender_proto::status::RunningJob) -> RunView {
         percent,
         percent_of: if r.kind == JobKind::Backup && step.is_none() { " read" } else { "" },
         detail,
+        speed: r
+            .progress
+            .as_ref()
+            .filter(|_| !r.cancelling && step.is_none())
+            .and_then(|p| p.transfer.as_ref())
+            .map(skytender_agent::fmt_transfer),
+        chart: None,
         initial: r.initial,
         cancelling: r.cancelling,
         stop_note: stop_note(r.kind),
@@ -974,14 +1038,13 @@ fn event_view(e: &Event) -> EventView {
     EventView { seq: e.seq, time: When::at(Some(e.ts)), text }
 }
 
-fn alert_views(st: &State) -> Vec<AlertView> {
-    let names: HashMap<String, String> =
-        st.db.nodes().unwrap_or_default().into_iter().map(|n| (n.id.clone(), n.display_name().to_string())).collect();
+fn alert_views(st: &State, nodes: &[NodeRow]) -> Vec<AlertView> {
+    let names: HashMap<_, _> = nodes.iter().map(|n| (&n.id, n.display_name())).collect();
     crate::alerts::open(st)
         .into_iter()
         .map(|a| AlertView {
             kind: a.kind.clone(),
-            node: a.node_id.as_ref().and_then(|i| names.get(i).cloned()).unwrap_or_default(),
+            node: a.node_id.as_ref().and_then(|i| names.get(i).copied()).unwrap_or_default().into(),
             node_id: a.node_id.unwrap_or_default(),
             message: a.message,
             since: When::at(Some(a.raised_at)),
@@ -1013,6 +1076,20 @@ struct DashboardBody {
     paired: Vec<NodeView>,
     pending: Vec<SimpleNode>,
     foreign: Vec<SimpleNode>,
+}
+
+impl DashboardBody {
+    /// Start with the most recent node alert, then a failing or overdue plan, then an active job.
+    fn initial_node(&self) -> &str {
+        let find = |a: &AlertView| self.paired.iter().find(|n| n.id == a.node_id);
+        self.alerts
+            .iter()
+            .find_map(find)
+            .or_else(|| self.paired.iter().find(|n| n.plans_bad + n.plans_overdue > 0))
+            .or_else(|| self.paired.iter().find(|n| n.online && !n.running.is_empty()))
+            .or_else(|| self.paired.first())
+            .map_or("", |n| n.id.as_str())
+    }
 }
 
 #[derive(Template)]
@@ -1452,17 +1529,29 @@ fn dashboard_body(st: &State) -> WebResult<String> {
     let simple = |n: &NodeRow| SimpleNode {
         id: n.id.clone(),
         name: n.display_name().to_string(),
-        os: n.os.clone(),
+        os: os_label(&n.os).into(),
         icon: os_icon(&n.os),
         addr: n.addrs.join(", "),
         seen: When::at(n.last_seen),
         fleet: n.fleet.clone(),
     };
-    let paired_rows: Vec<&NodeRow> = nodes.iter().filter(|n| n.state == NodeState::Paired).collect();
-    let paired: Vec<NodeView> = paired_rows.iter().map(|n| node_view(st, n)).collect();
+    let mut paired = Vec::new();
+    for n in nodes.iter().filter(|n| n.state == NodeState::Paired) {
+        let mut view = node_view(st, n);
+        if view.online
+            && let Some(s) = &n.status
+        {
+            for (run, job) in view.running.iter_mut().zip(&s.agent.running) {
+                if run.speed.is_some() {
+                    run.chart = rate_chart(crate::lock(&st.transfers).samples(&n.id, job));
+                }
+            }
+        }
+        paired.push(view);
+    }
     Ok(DashboardBody {
-        kpis: kpis(st, &paired_rows, &paired),
-        alerts: alert_views(st),
+        kpis: kpis(st, &paired),
+        alerts: alert_views(st, &nodes),
         paired,
         pending: nodes.iter().filter(|n| n.state == NodeState::Pending).map(simple).collect(),
         foreign: nodes.iter().filter(|n| n.state == NodeState::Foreign).map(simple).collect(),
@@ -3678,7 +3767,8 @@ mod tests {
         let transfer = Some(Transfer { bytes: 1, current_mbit_s: 92.3, average_mbit_s: 8.51 });
         let v = run_view(&job(JobKind::Backup, Some(Progress { transfer, ..backup })));
         assert_eq!((v.percent.as_deref(), v.percent_of), (Some("64"), " read"));
-        assert_eq!(v.detail, "64.0 MiB / 100.0 MiB · uploading at 92 Mbit/s (avg 8.5 Mbit/s) · running for 4 min");
+        assert_eq!(v.detail, "64.0 MiB / 100.0 MiB · running for 4 min");
+        assert_eq!(v.speed.as_deref(), Some("92 Mbit/s (avg 8.5 Mbit/s)"));
 
         let step = |files_done, total_files, percent_done| Progress {
             percent_done,
@@ -3723,6 +3813,15 @@ mod tests {
     }
 
     #[test]
+    fn upload_plot_preserves_timing_and_handles_idle_transfers() {
+        assert!(rate_chart(&[]).is_none());
+        assert!(rate_chart(&[(1, 23.0)]).is_none());
+        let chart = rate_chart(&[(0, 0.0), (15, 0.0), (60, 0.0)]).unwrap();
+        assert_eq!(chart.points, "0.0,80.0 150.0,80.0 600.0,80.0");
+        assert_eq!(chart.span, "1 min");
+    }
+
+    #[test]
     fn dashboard_shows_each_nodes_agent_version() {
         let node = |name: &str, version: &str| NodeView {
             id: name.into(),
@@ -3739,7 +3838,7 @@ mod tests {
             plans_ok: 0,
             plans_bad: 0,
             plans_overdue: 0,
-            plans_total: 0,
+            plans: vec![],
             running: vec![],
             history: vec![],
         };

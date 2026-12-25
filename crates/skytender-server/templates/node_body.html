@@ -3,7 +3,7 @@
   <h2>Running now</h2>
   {% for r in node.running %}
   <div class="run big"><span class="dot run"></span><span><strong>{{ r.plan }}</strong> → {{ r.target }}</span>{% if r.initial %} <span class="badge warn">initial backup</span>{% endif %}
-    <progress max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress>{% if let Some(p) = r.percent %} <span class="num">{{ p }} %{{ r.percent_of }}</span>{% endif %} <span class="muted">{{ r.detail }}</span>
+    <progress max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress>{% if let Some(p) = r.percent %} <span class="num">{{ p }} %{{ r.percent_of }}</span>{% endif %} <span class="muted">{{ r.detail }}{% if let Some(speed) = r.speed %} · uploading at {{ speed }}{% endif %}</span>
     {% if !r.cancelling %}<form method="post" action="/nodes/{{ node.id }}/jobs/{{ r.job_id }}/cancel" class="inline stop"
       data-confirm="{{ r.stop_note }}" data-confirm-title="Stop {{ r.plan }}?" data-confirm-ok="Stop"><button class="small danger"><svg class="i"><use href="#i-x"/></svg>Stop</button></form>{% endif %}</div>
   {% endfor %}

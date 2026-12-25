@@ -498,6 +498,77 @@ async fn new_and_changed_plans_are_not_overdue_yet() {
 }
 
 #[tokio::test]
+async fn dashboard_uses_agent_samples_and_distinguishes_stale_jobs() {
+    use skytender_proto::status::{Progress, RunningJob, Transfer, Trigger};
+
+    let f = setup();
+    f.put("plan", "docs#1", plan("docs#1", "a"));
+    let mut status = f.status(&f.config(), true);
+    status.agent.running.push(RunningJob {
+        job_id: 17,
+        plan: "docs#1".into(),
+        target: "a".into(),
+        kind: JobKind::Backup,
+        trigger: Trigger::Manual,
+        initial: false,
+        started_at: Utc::now() - chrono::Duration::minutes(2),
+        progress: Some(Progress {
+            percent_done: 0.25,
+            transfer: Some(Transfer { bytes: 42, current_mbit_s: 22.0, average_mbit_s: 13.0 }),
+            ..Default::default()
+        }),
+        cancelling: false,
+    });
+    let poll = |s: &NodeStatus, t| {
+        f.contact(s);
+        crate::lock(&f.st.transfers).record("n1", &s.agent.running, t);
+    };
+    poll(&status, 100);
+    let html = f.get("/").await;
+    assert!(html.contains(r#"href="/nodes/n1?plan=docs%231#runs""#));
+    assert!(html.contains("Live transfer") && html.contains("25% read") && html.contains("22 Mbit/s"));
+    assert!(!html.contains("<polyline"), "one measurement is not a curve");
+    status.agent.running[0].progress.as_mut().unwrap().transfer.as_mut().unwrap().current_mbit_s = 11.0;
+    poll(&status, 130);
+    let html = f.get("/p/dashboard").await;
+    assert!(html.contains(r#"<polyline points="0.0,4.0 600.0,42.0""#) && html.contains("−30 s"));
+    f.st.db.contact_error("n1", "Timeout <no reply>").unwrap();
+    let html = f.get("/p/dashboard").await;
+    assert!(html.contains("Last reported job") && !html.contains("<polyline") && !html.contains("Live transfer"));
+    assert!(!html.contains(r#"title="running now""#));
+    assert!(html.contains("Last poll failed: Timeout") && !html.contains("<no reply>"));
+    status.agent.running.clear();
+    poll(&status, 160);
+    let html = f.get("/p/dashboard").await;
+    assert!(!html.contains("Last reported job") && !html.contains("Live transfer"));
+}
+
+#[tokio::test]
+async fn dashboard_prioritizes_alerts_and_keeps_fleet_issues_visible() {
+    let f = setup();
+    f.sync(true);
+    let found = skytender_pki::discovery::Found {
+        announcement: skytender_pki::discovery::Announcement {
+            id: "n2".into(),
+            name: "workstation".into(),
+            version: "1.5.0".into(),
+            os: "linux".into(),
+            fleet: f.st.fleet().fingerprint(),
+            port: 7443,
+        },
+        addrs: vec![],
+    };
+    f.st.db.upsert_discovered(&found, &f.st.fleet().fingerprint()).unwrap();
+    crate::alerts::raise(&f.st, "config:n2", "config", Some("n2"), None, "Config rejected").await;
+    crate::alerts::raise(&f.st, "server:test", "server", None, None, "Fleet issue").await;
+    let html = f.get("/p/dashboard").await;
+    assert!(html.contains(r#"data-details="n2" tabindex="-1">"#));
+    assert!(html.contains(r#"data-details="n1" tabindex="-1" hidden>"#));
+    assert!(html.contains("Fleet issue") && html.contains("Config rejected"));
+    assert_eq!(html.matches(r#"aria-pressed="true""#).count(), 1);
+}
+
+#[tokio::test]
 async fn dashboard_and_alerts_agree_on_overdue_plans() {
     let f = setup();
     paired_long_ago(&f);
@@ -510,7 +581,8 @@ async fn dashboard_and_alerts_agree_on_overdue_plans() {
     assert_eq!(alert_keys(&f).await, ["overdue:n1:p"]);
     let html = f.get("/").await;
     assert!(!html.contains("all plans succeeded") && html.contains(r#"<div class="d bad">1 overdue</div>"#), "{html}");
-    assert!(html.contains("1 overdue</span>") && html.contains("0 ok</span>"), "{html}");
+    assert!(html.contains("1 overdue</span>") && html.contains(r#"class="plan-count">0 / 1</span>"#), "{html}");
+    assert!(html.contains(r#"<span class="dot warn">Overdue</span>"#), "inspector: {html}");
     assert!(f.get("/nodes/n1").await.contains(r#"<span class="dot warn">overdue</span>"#));
 
     // it recovers

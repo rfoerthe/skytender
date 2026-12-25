@@ -6,7 +6,7 @@
   <div class="kpi"><div class="l"><svg class="i"><use href="#i-server"/></svg>Nodes online</div>
     <div class="v">{{ kpis.online }} <small>/ {{ kpis.paired }}</small></div>
     <div class="d{% if kpis.online < kpis.paired %} bad{% endif %}" title="{{ kpis.offline_note }}">{{ kpis.offline_note }}</div></div>
-  <div class="kpi"><div class="l"><svg class="i"><use href="#i-shield"/></svg>Plans healthy</div>
+  <div class="kpi"><div class="l"><svg class="i"><use href="#i-shield"/></svg>Healthy plans</div>
     <div class="v">{{ kpis.plans_ok }} <small>/ {{ kpis.plans_total }}</small></div>
     {% if kpis.plans_bad > 0 %}<div class="d bad">{{ kpis.plans_bad }} failing{% if kpis.plans_overdue > 0 %}, {{ kpis.plans_overdue }} overdue{% endif %}</div>
     {% else if kpis.plans_overdue > 0 %}<div class="d bad">{{ kpis.plans_overdue }} overdue</div>
@@ -21,92 +21,181 @@
     <div class="d" title="{{ kpis.oldest_note }}">{{ kpis.oldest_note }}</div></div>
 </div>
 
-{% if !alerts.is_empty() %}
-<section>
-  <ul class="alerts">
-  {% for a in alerts %}
-    <li><svg class="i"><use href="#i-alert"/></svg>
-      <div><span class="kind">{{ a.kind }}</span> —
-        {% if !a.node_id.is_empty() %}<a href="/nodes/{{ a.node_id }}">{{ a.node }}</a>: {% endif %}{{ a.message }}
-        <div class="sub">since {{ a.since }}</div></div></li>
-  {% endfor %}
-  </ul>
-</section>
-{% endif %}
+{# Without JS all alerts are visible here. The inspector takes the selected node's alerts. #}
+<ul class="alerts" id="fleet-alerts">
+{% for a in alerts %}
+  <li data-alert-node="{{ a.node_id }}"><svg class="i"><use href="#i-alert"/></svg>
+    <div><strong class="kind">{{ a.title() }}</strong>
+      {% if !a.node.is_empty() %}<span class="alert-origin"> · <a href="/nodes/{{ a.node_id }}">{{ a.node }}</a></span>{% endif %}
+      <div>{{ a.message }}</div>
+      <div class="sub">Opened {{ a.since }}</div>
+      {% if a.kind == "remote" || a.kind == "rclone" || (a.kind == "failed" && a.message.contains("rclone")) %}
+        <a class="button secondary small" href="/targets#rclone">Review targets <svg class="i"><use href="#i-arrow"/></svg></a>
+      {% else if !a.node.is_empty() && (a.kind == "failed" || a.kind == "overdue") %}
+        <a class="button secondary small" href="/nodes/{{ a.node_id }}#runs">Review runs <svg class="i"><use href="#i-arrow"/></svg></a>
+      {% endif %}
+    </div>
+  </li>
+{% endfor %}
+</ul>
 
-<section>
-  <h2>Nodes {% if !paired.is_empty() %}<span class="sub">{{ paired.len() }}</span>{% endif %}</h2>
+{% let selected = self.initial_node() %}
+<div class="fleet{% if paired.is_empty() %} empty-fleet{% endif %}">
+<div class="fleet-main">
+<section class="panel fleet-list" id="nodes">
+  <header class="panel-head">
+    <h2>Nodes <span class="total">{{ paired.len() }}</span></h2>
+    {% if !paired.is_empty() %}
+    <label class="node-search" id="node-search" hx-preserve hidden><svg class="i"><use href="#i-search"/></svg>
+      <input type="search" id="node-filter" aria-label="Filter nodes by name, address or OS" placeholder="Filter nodes…" autocomplete="off">
+    </label>
+    {% endif %}
+  </header>
   {% if paired.is_empty() %}
   <div class="empty"><svg class="i"><use href="#i-server"/></svg><strong>No paired nodes yet</strong>
     <p>Install the Skytender agent on a machine in this network. It announces itself and appears below under “Awaiting approval”, where you pair it with its pairing code.</p></div>
   {% else %}
-  <table>
-    <thead><tr><th>Node</th><th>Status</th><th>Plans</th><th title="Oldest left, newest right">Last {{ paired[0].history.len() }} runs</th><th>Configuration</th><th>Running now</th></tr></thead>
+  <table class="nodes">
+    <thead><tr><th>Node</th><th class="platform">OS</th><th>Status</th><th>Plans</th><th title="Oldest left, newest right">Last {{ paired[0].history.len() }} runs</th><th aria-label="Inspect"></th></tr></thead>
     <tbody>
     {% for n in paired %}
-      <tr class="middle">
-        <td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
-          <div><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="sub">{{ n.os }} · {{ n.addr }}</div></div></div></td>
-        <td>{% if n.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}
+      <tr class="middle" data-node="{{ n.id }}" data-search="{{ n.name }} {{ n.addr }} {{ n.os }}">
+        <td><div class="node"><span class="os" title="{{ n.os }}"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+          <div><a href="/nodes/{{ n.id }}">{{ n.name }}</a>
+          <svg class="i row-alert" role="img" aria-label="Open alert" hidden><use href="#i-alert"/></svg>
+          {% if !n.version.is_empty() %}<div class="sub">Agent {{ n.version }}</div>{% endif %}</div></div></td>
+        <td class="platform">{{ n.os }}</td>
+        <td class="reachability">{% if n.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}
           <div class="sub">{{ n.last_contact }}</div></td>
-        <td>{% if n.plans_total == 0 %}<span class="sub">none</span>{% else %}
-          <span class="badge ok">{{ n.plans_ok }} ok</span>
-          {% if n.plans_bad > 0 %}<span class="badge err">{{ n.plans_bad }} failed</span>{% endif %}
-          {% if n.plans_overdue > 0 %}<span class="badge warn">{{ n.plans_overdue }} overdue</span>{% endif %}
-          <span class="sub">of {{ n.plans_total }}</span>{% endif %}</td>
-        <td><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}"></i>{% endfor %}</span></td>
-        <td><span class="dot {{ n.sync_class }}">{{ n.sync }}</span>
-          {% if !n.version.is_empty() %}<div class="sub">Agent {{ n.version }}</div>{% endif %}</td>
-        <td>{% if n.running.is_empty() %}<span class="sub">Idle</span>{% endif %}
-          {% for r in n.running %}
-          <div class="run"><span class="what">{{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}
-            {% if let Some(p) = r.percent %}<span class="sub">· {{ p }} %</span>{% endif %}</span>
-          <progress max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress> <div class="sub">{{ r.detail }}</div></div>
-          {% endfor %}</td>
+        <td class="health">{% if n.plans.is_empty() %}<span class="sub">None</span>{% else %}
+          <span title="Healthy / active plans" class="plan-count">{{ n.plans_ok }} / {{ n.plans.len() }}</span>
+          {% if n.plans_bad > 0 %}<span class="plan-state err">{{ n.plans_bad }} failed</span>{% endif %}
+          {% if n.plans_overdue > 0 %}<span class="plan-state warn">{{ n.plans_overdue }} overdue</span>{% endif %}
+          {% if n.plans_ok == n.plans.len() %}<span class="plan-state">Healthy</span>
+          {% else if n.plans_bad + n.plans_overdue == 0 %}<span class="plan-state">Pending</span>{% endif %}
+          {% endif %}</td>
+        <td class="recent"><span class="hist">{% for h in n.history %}<i class="{{ h.class }}" title="{{ h.title }}" role="img" aria-label="{{ h.title }}"></i>{% endfor %}</span>
+          {% if !n.running.is_empty() && n.online %}<div class="plan-state run">{{ n.running.len() }} running</div>{% endif %}
+        </td>
+        <td><button type="button" class="inspect" id="inspect-{{ n.id }}" aria-controls="details-{{ n.id }}"
+          aria-pressed="{{ n.id.as_str() == selected }}" aria-label="Inspect {{ n.name }}"><svg class="i"><use href="#i-chevron"/></svg></button></td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
+  <div class="empty slim" id="no-matches" hidden>No matching nodes</div>
   {% endif %}
 </section>
 
+<ul class="alerts" id="other-alerts"></ul>
+
+{% for n in paired %}
+{% for r in n.running %}
+<section class="panel transfer">
+  <header class="panel-head">
+    <h2><svg class="i"><use href="#i-activity"/></svg>{% if !n.online %}Last reported job{% else if r.cancelling %}Stopping{% else if r.speed.is_some() %}Live transfer{% else %}Running now{% endif %}</h2>
+    <span><a href="/nodes/{{ n.id }}">{{ n.name }}</a> · {{ r.plan }} → {{ r.target }}{% if r.initial %} <span class="badge warn">initial</span>{% endif %}</span>
+  </header>
+  <div class="transfer-body">
+    <div class="meter">
+      <progress aria-label="{{ r.plan }} on {{ n.name }}" max="100"{% if let Some(p) = r.percent %} value="{{ p }}"{% endif %}></progress>
+      {% if let Some(p) = r.percent %}<strong>{{ p }}%{{ r.percent_of }}</strong>{% endif %}
+    </div>
+    <div class="transfer-stats muted">
+      <span>{{ r.detail }}{% if !n.online %} · Offline, last contact {{ n.last_contact }}{% endif %}</span>
+      {% if let Some(speed) = r.speed %}<strong>{{ speed }}</strong>{% endif %}
+    </div>
+    {% if let Some(chart) = r.chart %}
+    <div class="speed-plot" role="img" aria-label="Upload speed over {{ chart.span }}, peak {{ chart.peak }}">
+      <svg viewBox="0 0 600 82" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="fill-{{ n.id }}-{{ r.job_id }}" x1="0" x2="0" y1="0" y2="1">
+          <stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity=".02"/>
+        </linearGradient></defs>
+        <polygon points="0,82 {{ chart.points }} 600,82" fill="url(#fill-{{ n.id }}-{{ r.job_id }})"/>
+        <polyline points="{{ chart.points }}" vector-effect="non-scaling-stroke" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      <div class="axis"><span>−{{ chart.span }}</span><span>Peak {{ chart.peak }}</span><span>Latest</span></div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endfor %}
+{% endfor %}
+
 {% if !pending.is_empty() %}
-<section>
-  <h2>Awaiting approval <span class="sub">{{ pending.len() }}</span></h2>
-  <p class="muted">The pairing code is in the agent's log, or run <code>sudo skytender agent pairing-code</code> on the node.</p>
-  <table>
-    <thead><tr><th>Node</th><th>Address</th><th>Seen</th><th>Pairing code</th><th></th></tr></thead>
-    <tbody>
-    {% for n in pending %}
-      <tr class="middle">
-        <td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
-          <div><a href="/nodes/{{ n.id }}">{{ n.name }}</a><div class="sub">{{ n.os }} · {{ n.id }}</div></div></div></td>
-        <td>{{ n.addr }}</td>
-        <td>{{ n.seen }}</td>
-        <td><form method="post" action="/nodes/{{ n.id }}/pair" class="inline">
-          <input name="code" placeholder="ABCD-EFGH" size="10" required autocomplete="off">
-          <button>Pair</button></form></td>
-        <td class="actions-cell">{% call forget(n) %}{% endcall %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<section class="panel approvals">
+  <header class="panel-head"><h2>Awaiting approval <span class="total">{{ pending.len() }}</span></h2></header>
+  {% for n in pending %}
+  <div class="discovered">
+    <div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+      <div><a href="/nodes/{{ n.id }}" title="{{ n.id }}">{{ n.name }}</a><div class="sub">{{ n.os }} · {{ n.addr }} · {{ n.seen }}</div></div>
+    </div>
+    <form method="post" action="/nodes/{{ n.id }}/pair" class="pair">
+      <input name="code" aria-label="Pairing code for {{ n.name }}" placeholder="ABCD-EFGH" size="10" required autocomplete="off">
+      <button>Pair</button>
+    </form>
+    {% call forget(n) %}{% endcall %}
+  </div>
+  {% endfor %}
+  <p class="sub">Find the code in the agent log or run <code>sudo skytender agent pairing-code</code> on the node.</p>
 </section>
 {% endif %}
 
 {% if !foreign.is_empty() %}
-<section>
-  <h2>Other fleets <span class="sub">{{ foreign.len() }}</span></h2>
-  <table>
-    <thead><tr><th>Node</th><th>Address</th><th>Fleet</th><th>Seen</th><th></th></tr></thead>
-    <tbody>
-    {% for n in foreign %}
-      <tr class="middle"><td><div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
-          <div><strong>{{ n.name }}</strong><div class="sub">{{ n.os }}</div></div></div></td>
-        <td>{{ n.addr }}</td><td><code>{{ n.fleet }}</code></td><td>{{ n.seen }}</td>
-        <td class="actions-cell">{% call forget(n) %}{% endcall %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<section class="panel">
+  <header class="panel-head"><h2>Other fleets <span class="total">{{ foreign.len() }}</span></h2></header>
+  {% for n in foreign %}
+  <div class="discovered">
+    <div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+      <div><strong>{{ n.name }}</strong><div class="sub">{{ n.os }} · {{ n.addr }} · {{ n.seen }}</div></div>
+    </div>
+    <code>{{ n.fleet }}</code>
+    {% call forget(n) %}{% endcall %}
+  </div>
+  {% endfor %}
 </section>
 {% endif %}
+</div>
+
+{% if !paired.is_empty() %}
+<aside class="panel inspector" aria-label="Node inspector">
+  {% for n in paired %}
+  <section id="details-{{ n.id }}" data-details="{{ n.id }}" tabindex="-1"{% if n.id.as_str() != selected %} hidden{% endif %}>
+    <header class="panel-head">
+      <h2>Node inspector</h2>
+      <a href="/nodes/{{ n.id }}">Open node <svg class="i"><use href="#i-arrow"/></svg></a>
+    </header>
+    <div class="identity">
+      <div class="node"><span class="os"><svg class="i"><use href="#i-{{ n.icon }}"/></svg></span>
+        <div><h3>{{ n.name }}</h3><span class="sub">{{ n.os }} · {{ n.addr }}</span></div>
+        {% if n.online %}<span class="dot ok">Online</span>{% else %}<span class="dot warn">Offline</span>{% endif %}
+      </div>
+      {% if !n.error.is_empty() %}<div class="flash warn">Last poll failed: {{ n.error }}</div>{% endif %}
+      <ul class="alerts node-alerts"></ul>
+    </div>
+    <div class="breakdown">
+      <h3>Backup plans</h3>
+      {% if n.plans.is_empty() %}<span class="sub">No active plans reported</span>{% endif %}
+      {% for p in n.plans %}
+      <div class="plan-summary">
+        <div><a class="quiet" href="/nodes/{{ n.id }}?plan={{ p.name|urlencode }}#runs" title="Show this plan’s runs">{{ p.name }}</a>
+          <div class="sub"><svg class="i"><use href="#i-cloud"/></svg> {{ p.target }}</div></div>
+        <div class="right"><span class="dot {{ p.class }}">{{ p.status }}</span>
+          <div class="sub" title="Last successful backup">{% if p.last_success.t.is_some() %}{{ p.last_success }}{% else %}No success yet{% endif %}</div></div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="node-info">
+      <h3>Node info</h3>
+      <dl>
+        <dt>Last contact</dt><dd>{{ n.last_contact }}</dd>
+        {% if !n.version.is_empty() %}<dt>Agent</dt><dd>{{ n.version }}</dd>{% endif %}
+        <dt>Configuration</dt><dd><span class="dot {{ n.sync_class }}">{{ n.sync }}</span></dd>
+      </dl>
+    </div>
+    <a class="back-to-nodes" href="#nodes">↑ Back to nodes</a>
+  </section>
+  {% endfor %}
+</aside>
+{% endif %}
+</div>

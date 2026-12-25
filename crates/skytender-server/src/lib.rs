@@ -20,6 +20,7 @@ pub mod mail;
 pub mod rclone;
 pub mod replica;
 pub mod role;
+mod transfers;
 pub mod web;
 
 use std::collections::HashMap;
@@ -41,6 +42,8 @@ use crate::role::{Mode, RoleFile};
 
 /// Poll interval for paired agents.
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// After this long without a status update, activity is no longer live.
+const ONLINE_SECS: i64 = 120;
 
 /// Deletes runs and events older than the `history_days` setting (see [`Db::prune_history`]).
 /// A standby leaves its copy alone: it gets the database from the active server.
@@ -74,6 +77,7 @@ pub struct AppState {
     /// Wakes replication immediately (standby).
     pub replica_poke: Notify,
     pub sessions: auth::Sessions,
+    transfers: Mutex<transfers::Transfers>,
     /// Alerts outside active mode (the DB is overwritten on a standby).
     pub mem_alerts: Mutex<HashMap<String, db::Alert>>,
     /// Standby: active server last reached / last replication.
@@ -177,6 +181,7 @@ pub fn open_state(data: &Path) -> Result<State> {
         poke: Notify::new(),
         replica_poke: Notify::new(),
         sessions: auth::Sessions::default(),
+        transfers: Mutex::default(),
         mem_alerts: Mutex::new(HashMap::new()),
         active_seen: Mutex::new(None),
         last_replica: Mutex::new(None),
