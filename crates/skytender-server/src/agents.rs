@@ -249,12 +249,18 @@ async fn renew_cert(st: &State, conn: &mut Conn, node_id: &str) -> Result<String
     Ok(m.message)
 }
 
+fn record_status(st: &State, node: &str, status: &NodeStatus) -> Result<()> {
+    st.db.contact_ok(node, status)?;
+    crate::lock(&st.transfers).record(node, &status.agent.running, chrono::Utc::now().timestamp());
+    Ok(())
+}
+
 /// One poll cycle for a paired Node.
 pub async fn poll(st: &State, node_id: &str) -> Result<()> {
     let node = st.db.node(node_id)?.context("unknown Node")?;
     let mut conn = connect(st, &node, false).await?;
     let mut status: NodeStatus = conn.json(Method::GET, "/v1/status", None::<&()>).await?;
-    st.db.contact_ok(&node.id, &status)?;
+    record_status(st, &node.id, &status)?;
 
     let active = st.mode() == Mode::Active;
     if active {
@@ -278,7 +284,7 @@ pub async fn poll(st: &State, node_id: &str) -> Result<()> {
         match push(st, &mut conn, &node).await {
             Ok(()) => {
                 status = conn.json(Method::GET, "/v1/status", None::<&()>).await?;
-                st.db.contact_ok(&node.id, &status)?;
+                record_status(st, &node.id, &status)?;
             }
             Err(e) => tracing::warn!(node = %node.id, "config not applied: {e:#}"),
         }
@@ -440,4 +446,5 @@ pub async fn poll_all(st: &Arc<crate::AppState>) {
         });
     }
     while set.join_next().await.is_some() {}
+    crate::lock(&st.transfers).prune(chrono::Utc::now().timestamp());
 }

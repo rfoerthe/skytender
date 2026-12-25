@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- **Dashboard:** the light and dark themes share a new layout. Filter the node list and
+  select a row to inspect alerts, plans and configuration alongside the fleet. Running
+  backups show a graph of recent upload speeds when the agent reports them. The server
+  keeps up to 30 minutes of samples in memory for each running transfer.
+
 ## [1.6.0] - 2026-12-23
 
 ### Summary

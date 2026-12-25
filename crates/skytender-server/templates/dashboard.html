@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Dashboard – Skytender{% endblock %}
 {% block content %}
-<div class="ph"><div><h1>Dashboard</h1><p class="muted">Backup state of all nodes in this fleet</p></div></div>
+<header class="dashboard-head">
+  <h1>Dashboard <span id="refresh-state" class="dot ok" hidden>Live</span></h1>
+  <span id="updated" class="sub"></span>
+</header>
 {% include "flash.html" %}
-{#- data-hold-while-editing: app.js skips the refresh while a pairing code is being typed #}
-<div hx-get="/p/dashboard" hx-trigger="every 10s" hx-swap="innerHTML" data-hold-while-editing>
+<div id="dashboard" hx-get="/p/dashboard" hx-trigger="every 10s" hx-swap="innerHTML" data-hold-while-editing>
 {{ body|safe }}
 </div>
 {% endblock %}

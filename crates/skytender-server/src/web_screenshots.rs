@@ -40,7 +40,7 @@ fn nv(
     NodeView {
         id: format!("{name}-id"),
         name: name.into(),
-        os: os.into(),
+        os: os_label(os).into(),
         version: version().into(),
         icon: os_icon(os),
         addr: addr.into(),
@@ -52,7 +52,18 @@ fn nv(
         plans_ok: ok,
         plans_bad: bad,
         plans_overdue: 0,
-        plans_total: total,
+        plans: (0..total)
+            .map(|i| {
+                let failed = i < bad;
+                PlanSummary {
+                    name: ["documents", "home", "photos"][i].into(),
+                    target: ["kdrive", "pcloud", "internxt"][i].into(),
+                    last_success: ago(if failed { 27 * 3600 } else { (i as i64 + 1) * 3600 }),
+                    status: if failed { "Failed" } else { "Healthy" },
+                    class: if failed { "err" } else { "ok" },
+                }
+            })
+            .collect(),
         running,
         history: hist(h),
     }
@@ -65,6 +76,8 @@ fn run(plan: &str, target: &str, pct: &str, detail: &str) -> RunView {
         percent: Some(pct.into()),
         percent_of: " read",
         detail: detail.into(),
+        speed: Some("92 Mbit/s (avg 85 Mbit/s)".into()),
+        chart: None,
         initial: false,
         cancelling: false,
         stop_note: stop_note(JobKind::Backup),
@@ -118,7 +131,7 @@ fn render_screenshot_pages() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let css = std::fs::read_to_string(format!("{dir}/static/app.css")).unwrap();
     let js = std::fs::read_to_string(format!("{dir}/static/app.js")).unwrap();
-    // Light theme, whatever the OS of the machine taking the screenshots uses.
+    // Pin the theme independently of the OS used to render the screenshots.
     let write = |name: &str, html: String| {
         let html = html
             .replacen(r#"<html lang="en">"#, r#"<html lang="en" data-theme="light">"#, 1)
@@ -130,6 +143,10 @@ fn render_screenshot_pages() {
                 &format!(r#"<script src="{}" defer></script>"#, asset_url("app.js")),
                 &format!("<script>{js}</script>"),
             );
+        if name == "dashboard" {
+            let dark = html.replacen(r#"data-theme="light""#, r#"data-theme="dark""#, 1);
+            std::fs::write(format!("{out}/dashboard-dark.html"), dark).unwrap();
+        }
         std::fs::write(format!("{out}/{name}.html"), html).unwrap();
     };
 
@@ -160,12 +177,7 @@ fn render_screenshot_pages() {
             2,
             ("up to date (rev 6)", "ok"),
             "ooooowooooooor",
-            vec![run(
-                "home",
-                "pcloud",
-                "64",
-                "2.1 GiB / 3.3 GiB · uploading at 92 Mbit/s (avg 85 Mbit/s) · running for 4 min",
-            )],
+            vec![run("home", "pcloud", "64", "12.1 GiB / 18.9 GiB · running for 16 min")],
         ),
         nv(
             "homelab-vm",
@@ -181,6 +193,12 @@ fn render_screenshot_pages() {
             vec![],
         ),
     ];
+    let rates = [
+        8., 12., 11., 18., 45., 33., 29., 48., 106., 78., 62., 82., 69., 41., 50., 52., 86., 115., 91., 90., 63., 79.,
+        110., 92., 56., 55., 71., 68., 96., 119., 98., 101., 92.,
+    ];
+    let samples: Vec<_> = rates.iter().enumerate().map(|(i, v)| (i as i64 * 30, *v)).collect();
+    paired[2].running[0].chart = rate_chart(&samples);
     paired[3].version = "1.3.0".into(); // offline during the last update
     let kpis = Kpis {
         online: 3,
@@ -198,7 +216,7 @@ fn render_screenshot_pages() {
         oldest_note: "studio-mac / documents".into(),
     };
     let alerts = vec![AlertView {
-        kind: "plan_failed".into(),
+        kind: "failed".into(),
         node_id: "studio-mac-id".into(),
         node: "studio-mac".into(),
         message: "documents → kdrive: rclone: invalid_grant (token expired)".into(),
@@ -207,7 +225,7 @@ fn render_screenshot_pages() {
     let pending = vec![SimpleNode {
         id: "f3a9c2d1-7b4e-4f0a-9c1d-2e8b6a5f4c3d".into(),
         name: "travel-laptop".into(),
-        os: "macos".into(),
+        os: "macOS".into(),
         icon: "laptop",
         addr: "192.168.1.52".into(),
         seen: ago(95),
@@ -229,12 +247,7 @@ fn render_screenshot_pages() {
             2,
             ("up to date (rev 6)", "ok"),
             "",
-            vec![run(
-                "home",
-                "pcloud",
-                "64",
-                "2.1 GiB / 3.3 GiB · uploading at 92 Mbit/s (avg 85 Mbit/s) · running for 4 min",
-            )],
+            vec![run("home", "pcloud", "64", "2.1 GiB / 3.3 GiB · running for 4 min")],
         )
     };
     let plan = |name: &str,

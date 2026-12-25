@@ -24,7 +24,10 @@ Scheduling and monitoring happen in a web UI: What? When? Where to?
 
 <br>
 
-<img src="docs/screenshots/dashboard.png" alt="Skytender dashboard: key figures, an alert, four nodes with their run history and one agent awaiting approval" width="900">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard.png" alt="Skytender dashboard with four nodes, an alert in the node inspector, a live transfer and one agent awaiting approval" width="900">
+</picture>
 
 </div>
 
@@ -65,7 +68,9 @@ is down or the laptop is on the road.
 
 ### Server and web UI
 
-- **Overview:** key figures (Nodes online, healthy Plans, data uploaded in the last 24 h, oldest last success), alerts, and all Nodes with reachability, Plan summary, a strip of their last 14 runs and running backups with progress.
+- **Dashboard:** see which Nodes are online, how many Plans are healthy, how much data was uploaded in the last 24 h and which Plan has gone longest without a successful backup. Filter Nodes by name, address or operating system and compare their last 14 runs.
+  - Select a row to inspect that Node’s alerts, enabled Plans, last successes and configuration. Click its name to open the Node page. The filter and selection survive automatic refreshes.
+  - Running jobs show their progress. For backups reporting upload speeds, the graph shows the last 30 minutes at most. It starts with the second measurement. The server samples at its normal poll interval and keeps these readings in memory only.
 - **Node page:**
   - Plans with last success, next run and blockers ("On battery", "Wake delay, 3 min left"); schedules read as plain English ("daily at 04:00", "every 4 days"), with the cron expression on hover
   - "Back up now", and "Stop" on a running job: a stopped backup removes the data it had uploaded from the Target

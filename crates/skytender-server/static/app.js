@@ -618,22 +618,111 @@
   });
   addEventListener('pageshow', (e) => { if (e.persisted) stopLoading(); });
 
+  // ---------------------------------------------------------------- Dashboard
+  // Only keep user choices between htmx refreshes. If no node was chosen, the server
+  // picks the one needing attention. Links in the table still open the full node page.
+  let inspected = null;
+  let filterSelection = null;
+  // Browsers without moveBefore() lose focus when htmx reattaches the preserved field.
+  document.addEventListener('htmx:beforeSwap', (e) => {
+    if (e.detail.target?.id !== 'dashboard') return;
+    const field = document.activeElement;
+    filterSelection = field?.id === 'node-filter' ? [field.selectionStart, field.selectionEnd] : null;
+  });
+  const refreshState = (label, style) => {
+    const badge = document.getElementById('refresh-state');
+    badge.hidden = false;
+    badge.className = 'dot ' + style;
+    badge.textContent = label;
+    badge.title = {
+      Live: 'Dashboard refreshes every 10 seconds',
+      Paused: 'Updates paused while entering a pairing code',
+      'Update failed': 'The dashboard will retry automatically',
+    }[label];
+  };
+  const initDashboard = (root) => {
+    const dashboard = document.getElementById('dashboard');
+    if (!dashboard || (root !== document && root !== dashboard)) return;
+    refreshState('Live', 'ok');
+    document.getElementById('updated').textContent = 'Updated at ' + new Date().toLocaleTimeString();
+    const search = dashboard.querySelector('#node-filter');
+    if (!search) {
+      inspected = null;
+      return;
+    }
+    const rows = [...dashboard.querySelectorAll('[data-node]')];
+    const panels = [...dashboard.querySelectorAll('[data-details]')];
+    const byId = new Map(rows.map(row => [row.dataset.node, row]));
+    const alerts = [...dashboard.querySelectorAll('[data-alert-node]')].filter(a => byId.has(a.dataset.alertNode));
+    for (const alert of alerts) byId.get(alert.dataset.alertNode).querySelector('.row-alert').removeAttribute('hidden');
+    const fallback = rows.find(row => row.querySelector('.inspect').getAttribute('aria-pressed') === 'true');
+    if (!byId.has(inspected)) inspected = null;
+
+    const show = (row) => {
+      const current = row.dataset.node;
+      for (const r of rows) r.querySelector('.inspect').setAttribute('aria-pressed', String(r === row));
+      for (const panel of panels) panel.hidden = panel.dataset.details !== current;
+      const details = document.getElementById('details-' + current);
+      for (const alert of alerts) {
+        const node = alert.dataset.alertNode;
+        if (node === current) details.querySelector('.node-alerts').append(alert);
+        else dashboard.querySelector('#other-alerts').append(alert);
+      }
+      return details;
+    };
+    const filter = () => {
+      const term = search.value.trim().toLowerCase();
+      for (const row of rows) row.hidden = !row.dataset.search.toLowerCase().includes(term);
+      const first = rows.find(row => !row.hidden);
+      dashboard.querySelector('#no-matches').hidden = !!first;
+      const preferred = byId.get(inspected) || fallback || rows[0];
+      show(preferred.hidden && first ? first : preferred);
+    };
+    search.parentElement.hidden = false;
+    if (filterSelection && document.activeElement !== search) {
+      search.focus({ preventScroll: true });
+      search.setSelectionRange(...filterSelection);
+    }
+    // hx-preserve keeps the input, but the rows are new.
+    search.oninput = filter;
+    filter();
+
+    dashboard.querySelector('.nodes').addEventListener('click', (e) => {
+      const row = e.target.closest('[data-node]');
+      if (!row || e.target.closest('a')) return;
+      inspected = row.dataset.node;
+      const details = show(row);
+      if (matchMedia('(max-width: 1100px)').matches) {
+        details.focus({ preventScroll: true });
+        details.scrollIntoView({ block: 'start' });
+      }
+    });
+  };
+
   // ---------------------------------------------------------------- Hold refresh while editing
   // A periodic refresh (hx-trigger="every …") of an element with data-hold-while-editing
   // replaces its content, which would wipe a text field the user is filling in (the pairing
   // code under "Awaiting approval" on the dashboard): the empty, required field then blocks
   // the submit without any visible error. So the refresh is skipped while a text field inside
   // has focus or holds text, and resumes once it is empty and left.
-  const EDITABLE = 'input:not([type]), input[type=text], input[type=search], input[type=password], textarea';
+  const EDITABLE = 'input:not([type]), input[type=text], input[type=search]:not(#node-filter), input[type=password], textarea';
   const editing = (root) => [...root.querySelectorAll(EDITABLE)]
     .some((el) => el === document.activeElement || el.value.trim() !== '');
-  document.addEventListener('htmx:beforeRequest', (e) => {
-    const elt = e.detail.elt;
-    if (elt?.hasAttribute?.('data-hold-while-editing') && editing(elt)) e.preventDefault();
+  const holdRefresh = (e) => {
+    const el = e.detail.elt;
+    if (!el?.hasAttribute?.('data-hold-while-editing') || !editing(el)) return;
+    e.preventDefault();
+    if (el.id === 'dashboard') refreshState('Paused', 'warn');
+  };
+  document.addEventListener('htmx:beforeRequest', holdRefresh);
+  // A user could also have started typing while the response was in flight.
+  document.addEventListener('htmx:beforeSwap', holdRefresh);
+  document.addEventListener('htmx:afterRequest', (e) => {
+    if (e.detail.elt?.id === 'dashboard' && e.detail.failed) refreshState('Update failed', 'err');
   });
 
   // ---------------------------------------------------------------- Wiring
-  const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); syncRunsUrl(); };
+  const init = (root) => { applyToggles(root); adoptToasts(root); showTheme(); syncRunsUrl(); initDashboard(root); };
   document.addEventListener('htmx:afterSwap', (e) => init(e.detail.target));
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { init(document); cleanUrl(); initEvents(); });
