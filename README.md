@@ -31,18 +31,17 @@ Schedules run locally, even when the management server is offline.
 
 </div>
 
-## What's new in 2.0.0
+## What's new in 2.0.1
 
-Select a node to see which plan failed, when it last succeeded and whether the agent
-has the latest configuration. On wider screens the fleet stays visible beside the inspector.
-In the example above,
-`studio-mac` needs a new rclone token while `workstation` is still uploading.
-The graph shows the last 16 minutes of that transfer.
+The web certificate can now cover a full LAN name such as `backup.lan.internal`
+even when the operating system reports only `backup`. Skytender checks local DNS
+search domains for a name that points to the server. You can also
+[set the name explicitly](docs/ROLLOUT.md#web-certificate-names) with `SKYTENDER_WEB_FQDN`.
 
-**Upgrading from 1.6.0?** [Update the server package](docs/ROLLOUT.md#updates) to get the
-new dashboard. Existing 1.6.0 agents can keep running. Pairings, configuration and
-repositories stay in place. The package restarts the services on the updated machine,
-so choose a time when its agent is idle.
+**Upgrading from 2.0.0?** [Update the management server and any standby](docs/ROLLOUT.md#updates).
+Each server replaces its web certificate if a name is missing. The fleet CA and
+pairings stay the same. Agent-only nodes can keep running 2.0.0. If the server
+also runs an agent, choose a time when it is idle because the package restarts both services.
 
 ## Installation
 
@@ -67,10 +66,10 @@ For ARM64, choose `arm64` on Debian or Ubuntu and `aarch64` on Arch.
 
 | System | Installation |
 |---|---|
-| Debian / Ubuntu | `sudo apt install ./skytender_2.0.0-1_amd64.deb` |
-| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.0-1-x86_64.pkg.tar.zst` |
-| macOS | Open `skytender-installer-2.0.0.dmg` and select **Agent**, **Server** or both. |
-| macOS over SSH | `sudo installer -pkg skytender-2.0.0.pkg -target /` installs the command and agent. |
+| Debian / Ubuntu | `sudo apt install ./skytender_2.0.1-1_amd64.deb` |
+| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.1-1-x86_64.pkg.tar.zst` |
+| macOS | Open `skytender-installer-2.0.1.dmg` and select **Agent**, **Server** or both. |
+| macOS over SSH | `sudo installer -pkg skytender-2.0.1.pkg -target /` installs the command and agent. |
 
 On macOS, grant **Full Disk Access** to `/usr/local/bin/skytender` so the agent can
 read protected folders. See [Skytender on macOS](docs/ROLLOUT.md#skytender-on-macos)
@@ -128,6 +127,10 @@ staggered initial backups, MacBooks, virtual machines and standby servers.
 ## Features
 
 ### Dashboard and node inspector
+
+In the dashboard above, `studio-mac` needs a new rclone token while `workstation`
+is still uploading. The inspector shows the failed plan beside the fleet, and the
+graph shows the last 16 minutes of the transfer.
 
 - Check online nodes, healthy plans, data uploaded in the last 24 hours and the plan
   that has gone longest without a successful backup.
