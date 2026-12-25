@@ -202,7 +202,7 @@ fn render_screenshot_pages() {
     ];
     let samples: Vec<_> = rates.iter().enumerate().map(|(i, v)| (i as i64 * 30, *v)).collect();
     paired[2].running[0].chart = rate_chart(&samples);
-    paired[3].version = "1.3.0".into(); // offline during the last update
+    paired[3].version = "1.6.0".into(); // offline during the last update
     let kpis = Kpis {
         online: 3,
         paired: 4,
@@ -250,7 +250,7 @@ fn render_screenshot_pages() {
             2,
             ("up to date (rev 6)", "ok"),
             "",
-            vec![run("home", "pcloud", "64", "2.1 GiB / 3.3 GiB · running for 4 min")],
+            vec![run("home", "pcloud", "64", "12.1 GiB / 18.9 GiB · running for 16 min")],
         )
     };
     let plan = |name: &str,
@@ -365,16 +365,16 @@ fn render_screenshot_pages() {
     let events = NodeEvents {
         events: vec![
             ev(212, 3_600, "Woke from sleep (7 h 12 min)"),
-            ev(198, 90_000, "Configuration loaded (rev 14, epoch 3, 2 plans)"),
-            ev(197, 90_100, "Agent 0.5.0 started"),
+            ev(198, 90_000, "Configuration loaded (rev 6, epoch 2, 2 plans)"),
+            ev(197, 90_100, &format!("Agent {} started", version())),
             ev(196, 90_200, "Agent stopped"),
             ev(171, 4 * 86_400, "Woke from sleep (9 h 40 min)"),
-            ev(150, 9 * 86_400, "Configuration loaded (rev 13, epoch 3, 2 plans)"),
+            ev(150, 9 * 86_400, "Configuration loaded (rev 5, epoch 2, 2 plans)"),
             ev(149, 9 * 86_400 + 60, "Repo created on kdrive"),
             ev(
                 148,
                 9 * 86_400 + 90,
-                "Repo password for kdrive generated (/var/lib/skytender/kdrive.pass) – back it up!",
+                "Repo password for kdrive generated (/etc/skytender/secrets/kdrive.password) – back it up!",
             ),
         ],
         older: Some(148),
@@ -396,7 +396,7 @@ fn render_screenshot_pages() {
         runs_pages: 13,
         runs_total: 128,
         runs_summary: runs_summary(1, 13, 128, 128, 0),
-        runs_problems: 1,
+        runs_problems: 2,
         filter: RunsQuery::default(),
         filter_plans: vec![("home".into(), "home".into()), ("projects".into(), "projects".into())],
     }
@@ -508,8 +508,8 @@ fn render_screenshot_pages() {
             active_seen: String::new(),
             fenced_by: String::new(),
             secrets: vec![
-                ("nas".into(), t(3 * 86_400), 2),
-                ("studio-mac".into(), t(86_400), 2),
+                ("nas".into(), t(3 * 86_400), 3),
+                ("studio-mac".into(), t(86_400), 3),
                 ("workstation".into(), t(4 * 3600), 2),
                 ("homelab-vm".into(), t(9 * 86_400), 1),
             ],

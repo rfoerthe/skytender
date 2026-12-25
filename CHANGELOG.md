@@ -6,11 +6,29 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-25
+
+### Summary
+You can now investigate a failed backup and follow a running transfer without leaving
+the dashboard. Update the management server to get the new interface. Agents running
+1.6.0 can stay in place. The agent protocol, database schema and repository layout
+are unchanged from 1.6.0. No migration or re-pairing is needed.
+
+### Added
+- Filter nodes by name, address or operating system. Select a row to inspect alerts,
+  plans, last successful backups and configuration status alongside the fleet.
+  The filter and selection survive automatic refreshes.
+- Watch upload speed over the last 30 minutes of a running backup. The graph appears
+  after two measurements. The server uses existing agent polls and keeps the samples
+  in memory only.
+- Open the emergency kit section in Settings directly from the dashboard sidebar
+  on larger screens.
+
 ### Changed
-- **Dashboard:** the light and dark themes share a new layout. Filter the node list and
-  select a row to inspect alerts, plans and configuration alongside the fleet. Running
-  backups show a graph of recent upload speeds when the agent reports them. The server
-  keeps up to 30 minutes of samples in memory for each running transfer.
+- The dashboard puts the last 14 runs next to each node and adapts the inspector
+  to narrow screens. Both themes use new icons for the four fleet metrics.
+- The sign-in page and emergency kit shortcut share a lighthouse illustration.
+  The server ships all artwork with the application.
 
 ## [1.6.0] - 2026-12-23
 
@@ -612,7 +630,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/rfoerthe/skytender/compare/v1.6.0...v2.0.0
 [1.6.0]: https://github.com/rfoerthe/skytender/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/rfoerthe/skytender/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/rfoerthe/skytender/compare/v1.4.0...v1.5.0

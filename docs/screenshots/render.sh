@@ -17,6 +17,7 @@ shot() { # name width,height
   "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=2 \
     --user-data-dir="$work/profile" --window-size="$2" --screenshot="$out/$1.png" "file://$work/$1.html" >/dev/null 2>&1
 }
+shot login          680,520
 shot dashboard      1440,1000
 shot dashboard-dark 1440,1000
 shot node           1440,1720

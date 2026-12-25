@@ -1,6 +1,6 @@
 # Skytender: Ten Machines, Three Clouds, One Web UI
 
-> **Teaser:** restic is a great backup tool – until you run it on ten machines. Then you have ten cron jobs, ten password files and no idea which laptop hasn't backed up in three weeks. Skytender puts a small, autonomous agent on every machine and sets a server with a web UI next to them. The agents find the server via mDNS, pair with an 8-digit code and back up to pCloud, Internxt and kDrive on their own – even when the server happens to be down or the laptop is on a train. A look at the idea, architecture and features of a Rust project that grew in six phases from an idea into finished packages for macOS, Debian and Arch.
+> **Teaser:** restic is a great backup tool – until you run it on ten machines. Then you have ten cron jobs, ten password files and no idea which laptop hasn't backed up in three weeks. Skytender puts a small, autonomous agent on every machine and sets a server with a web UI next to them. The agents find the server via mDNS, pair with an 8-character code and back up to pCloud, Internxt and kDrive on their own – even when the server happens to be down or the laptop is on a train. A look at the idea, architecture and features of a Rust project that grew in six phases from an idea into finished packages for macOS, Debian and Arch.
 
 ---
 
@@ -92,7 +92,7 @@ The tech stack is deliberately lean: `tokio` and `axum` for networking and HTTP,
 
 ## Discovery and Pairing: Getting There Without IP Addresses
 
-Once a package is installed, the agent starts right away, generates its node ID and a key – and displays an **8-digit pairing code**. It announces itself via mDNS as `_cbackup._tcp` with the TXT record `fleet=unpaired`. The server sees it and lists it in the web UI under "Awaiting approval".
+Once a package is installed, the agent starts right away, generates its node ID and a key – and displays an **8-character pairing code**. It announces itself via mDNS as `_cbackup._tcp` with the TXT record `fleet=unpaired`. The server sees it and lists it in the web UI under "Awaiting approval".
 
 The admin types in the code, and then the following happens:
 
@@ -331,7 +331,7 @@ Packages are available for **Debian/Ubuntu** (amd64, arm64), **Arch/EndeavourOS*
 
 ```bash
 # 1. Install the agent on every node – it then shows the pairing code
-sudo apt install ./skytender_1.6.0-1_amd64.deb
+sudo apt install ./skytender_2.0.0-1_amd64.deb
 
 # 2. Set up the server: creates the fleet and starts the service
 sudo skytender server setup --name home
