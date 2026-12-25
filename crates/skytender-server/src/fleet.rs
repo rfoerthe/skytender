@@ -4,7 +4,8 @@
 //! `web.key`, `server.id`, `vault.key`. The CA key and the vault key are the
 //! installation's most valuable secrets; both travel in the Fleet bundle.
 
-use std::net::IpAddr;
+mod web_names;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use skytender_pki::ca::FleetCa;
 use skytender_pki::identity::{Role, fingerprint, identity_of, pem_to_der};
 use skytender_pki::sealed::Vault;
 use skytender_pki::tls;
+
+use self::web_names::WebNames;
 
 pub struct Fleet {
     pub dir: PathBuf,
@@ -43,26 +46,6 @@ fn read(dir: &Path, f: &str) -> Result<String> {
     std::fs::read_to_string(dir.join(f)).with_context(|| format!("reading {}", dir.join(f).display()))
 }
 
-/// Hostname and LAN addresses for the web certificate (so the browser accepts the name).
-fn web_names() -> (Vec<String>, Vec<IpAddr>) {
-    let host = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "localhost".into());
-    let short = host.trim_end_matches(".local").split('.').next().unwrap_or("localhost").to_string();
-    let mut dns = vec![short.clone(), format!("{short}.local"), "localhost".into()];
-    if host != short && !host.ends_with(".local") {
-        dns.push(host);
-    }
-    dns.dedup();
-    let mut ips: Vec<IpAddr> = vec!["127.0.0.1".parse().unwrap()];
-    for itf in if_addrs::get_if_addrs().unwrap_or_default() {
-        if !itf.is_loopback() && itf.ip().is_ipv4() && !skytender_pki::discovery::is_virtual_interface(&itf.name) {
-            ips.push(itf.ip());
-        }
-    }
-    ips.sort();
-    ips.dedup();
-    (dns, ips)
-}
-
 fn issue_server_cert(dir: &Path, ca: &FleetCa, server_id: &str, role: Role) -> Result<()> {
     let (cert, key) = ca.issue(server_id, role, &[], &[])?;
     write_private_file(&dir.join("server.key"), key.as_bytes())?;
@@ -70,10 +53,8 @@ fn issue_server_cert(dir: &Path, ca: &FleetCa, server_id: &str, role: Role) -> R
     Ok(())
 }
 
-/// Issues (or reissues) the web certificate. If the hostname or IPs have changed:
-/// delete `web.pem` and restart the server.
-fn issue_web_cert(dir: &Path, ca: &FleetCa, server_id: &str) -> Result<()> {
-    let (dns, ips) = web_names();
+fn issue_web_cert(dir: &Path, ca: &FleetCa, server_id: &str, names: WebNames) -> Result<()> {
+    let WebNames { dns, ips } = names;
     let (cert, key) = ca.issue_web(server_id, &dns, &ips)?;
     write_private_file(&dir.join("web.key"), key.as_bytes())?;
     write_private_file(&dir.join("web.pem"), cert.as_bytes())?;
@@ -103,7 +84,7 @@ impl Fleet {
         write_private_file(&dir.join("vault.key"), hex::encode(vault_key).as_bytes())?;
         write_private_file(&dir.join("server.id"), server_id.as_bytes())?;
         issue_server_cert(&dir, ca, &server_id, role)?;
-        issue_web_cert(&dir, ca, &server_id)?;
+        issue_web_cert(&dir, ca, &server_id, WebNames::detect())?;
         Ok(())
     }
 
@@ -113,21 +94,24 @@ impl Fleet {
         issue_server_cert(&f.dir, &f.ca, &f.server_id, role)
     }
 
-    /// Renews our own certificates in time (server certificate < 60 days, web < 30 days).
+    /// Renew before expiry (server < 60 days, web < 30 days) or when a web name is missing.
     /// `true` if something was reissued (then call `reload_fleet`).
     pub fn ensure_fresh(data: &Path) -> Result<bool> {
-        let f = Self::load(data)?;
-        let left = |pem: &str| -> Result<i64> {
-            Ok((skytender_pki::identity::not_after(&pem_to_der(pem)?)? - chrono::Utc::now().timestamp()) / 86400)
-        };
+        Self::load(data)?.renew_certificates(WebNames::detect())
+    }
+
+    fn renew_certificates(&self, names: WebNames) -> Result<bool> {
+        let now = chrono::Utc::now().timestamp();
+        let left = |der: &[u8]| -> Result<i64> { Ok((skytender_pki::identity::not_after(der)? - now) / 86400) };
         let mut changed = false;
-        if left(&f.server_cert)? < 60 {
-            issue_server_cert(&f.dir, &f.ca, &f.server_id, f.role)?;
+        if left(&pem_to_der(&self.server_cert)?)? < 60 {
+            issue_server_cert(&self.dir, &self.ca, &self.server_id, self.role)?;
             tracing::info!("server certificate renewed");
             changed = true;
         }
-        if left(&f.web_cert)? < 30 {
-            issue_web_cert(&f.dir, &f.ca, &f.server_id)?;
+        let web = pem_to_der(&self.web_cert)?;
+        if left(&web)? < 30 || names.missing_dns_name(&web)? {
+            issue_web_cert(&self.dir, &self.ca, &self.server_id, names)?;
             changed = true;
         }
         Ok(changed)
@@ -151,7 +135,7 @@ impl Fleet {
         let ca = FleetCa::from_pem(&read(&dir, "ca.pem")?, &read(&dir, "ca.key")?)?;
         let server_id = read(&dir, "server.id")?.trim().to_string();
         if !dir.join("web.pem").exists() {
-            issue_web_cert(&dir, &ca, &server_id)?;
+            issue_web_cert(&dir, &ca, &server_id, WebNames::detect())?;
         }
         if !dir.join("vault.key").exists() {
             write_private_file(&dir.join("vault.key"), hex::encode(Vault::generate_key()).as_bytes())?;

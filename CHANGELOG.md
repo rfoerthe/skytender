@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The web certificate now includes the server's full LAN DNS name when Skytender
+  can confirm it points to the server. Existing installations pick up missing names
+  on startup or at the daily certificate check. The fleet CA and agent pairings stay
+  the same. See the [rollout guide](docs/ROLLOUT.md)
+  for automatic discovery and the `SKYTENDER_WEB_FQDN` override.
+
 ## [2.0.0] - 2026-12-25
 
 ### Summary
