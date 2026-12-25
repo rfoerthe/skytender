@@ -6,12 +6,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-25
+
+### Summary
+This patch fixes certificate name mismatches when you open the web UI using the
+server's full LAN DNS name. Update the management server and any standby. Agent-only
+nodes need no update. The fleet CA and existing pairings stay the same.
+
 ### Fixed
-- The web certificate now includes the server's full LAN DNS name when Skytender
-  can confirm it points to the server. Existing installations pick up missing names
-  on startup or at the daily certificate check. The fleet CA and agent pairings stay
-  the same. See the [rollout guide](docs/ROLLOUT.md)
-  for automatic discovery and the `SKYTENDER_WEB_FQDN` override.
+- A server that reports only its short hostname can now discover its full name
+  from local DNS search domains. Skytender checks that the name resolves to a LAN
+  address on the server. For other domains or aliases, set `SKYTENDER_WEB_FQDN`
+  as described in the [rollout guide](docs/ROLLOUT.md).
+- At startup and during the daily certificate check, Skytender replaces the web
+  certificate if a required DNS name is missing, even if the certificate is still valid.
+- Newly issued web certificates include the fleet CA's key identifier so clients
+  using strict X.509 verification can validate the certificate chain.
 
 ## [2.0.0] - 2026-12-25
 
@@ -637,7 +647,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/rfoerthe/skytender/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/rfoerthe/skytender/compare/v1.6.0...v2.0.0
 [1.6.0]: https://github.com/rfoerthe/skytender/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/rfoerthe/skytender/compare/v1.5.0...v1.5.1
