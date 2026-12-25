@@ -135,6 +135,7 @@ fn render_screenshot_pages() {
     let write = |name: &str, html: String| {
         let html = html
             .replacen(r#"<html lang="en">"#, r#"<html lang="en" data-theme="light">"#, 1)
+            .replace(r#"src="/static/art/"#, &format!(r#"src="file://{dir}/static/art/"#))
             .replace(
                 &format!(r#"<link rel="stylesheet" href="{}">"#, asset_url("app.css")),
                 &format!("<style>{css}</style>"),
@@ -149,6 +150,8 @@ fn render_screenshot_pages() {
         }
         std::fs::write(format!("{out}/{name}.html"), html).unwrap();
     };
+
+    write("login", LoginTpl { nav: "", err: String::new() }.render().unwrap());
 
     // ---- Dashboard
     let mut paired = vec![

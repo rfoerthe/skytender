@@ -1,5 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Dashboard – Skytender{% endblock %}
+{% block sidebar_teaser %}
+<a class="kit-teaser" href="/settings#emergency-kit">
+  <img src="{{ crate::web::asset_url("art/lighthouse.svg")|safe }}" alt="">
+  <strong>Emergency kit <svg class="i" aria-hidden="true"><use href="#i-arrow"/></svg></strong>
+  <span>Save the credentials you’ll need to restore backups without Skytender.</span>
+</a>
+{% endblock %}
 {% block content %}
 <header class="dashboard-head">
   <h1>Dashboard <span id="refresh-state" class="dot ok" hidden>Live</span></h1>

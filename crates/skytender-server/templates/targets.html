@@ -6,7 +6,7 @@
 {% include "flash.html" %}
 <p class="muted">A target is a path on an rclone remote. Each node gets its own restic repository there; the table shows its URL. The remote must be in the rclone configuration – easiest is the central rclone.conf below, which the server distributes to all nodes.</p>
 {% if targets.is_empty() %}
-<div class="empty"><svg class="i"><use href="#i-cloud"/></svg><strong>No targets yet</strong>
+<div class="empty"><img src="{{ crate::web::asset_url("art/upload.svg")|safe }}" alt="" width="64" height="64"><strong>No targets yet</strong>
   <p>A target is the cloud storage the nodes back up to. Upload your rclone.conf below first, then add a target for one of its remotes.</p>
   <a class="button" href="/targets/new"><svg class="i"><use href="#i-plus"/></svg>Add a target</a></div>
 {% else %}
