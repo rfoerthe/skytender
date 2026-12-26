@@ -32,6 +32,9 @@ build() {
         cargo build --frozen --release -p skytender
     else
         # Cross build: zig compiles the C parts (ring, SQLite) and links against glibc.
+        if [[ $CARCH == x86_64 && -z ${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-} ]]; then
+            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$PWD/packaging/arch/zig-linker-x86_64.sh"
+        fi
         cargo zigbuild --frozen --release --target "$CARCH-unknown-linux-gnu" -p skytender
         install -Dm755 "target/$CARCH-unknown-linux-gnu/release/skytender" target/release/skytender
     fi
