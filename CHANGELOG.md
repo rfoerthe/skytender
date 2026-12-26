@@ -6,9 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-26
+
+### Summary
+This release changes how Skytender is packaged for macOS. Existing 2.0.1 installations
+can stay in place. The agent, server and backup formats are unchanged.
+
 ### Changed
-- The macOS package and installer app now require Apple Silicon (arm64). Intel Macs are no longer supported.
-- macOS builds now use an [App Store Connect team key](packaging/README.md#macos-signing-and-notarization) for notarization. Set `SKYTENDER_NOTARIZE=0` for local builds without notarization.
+- The macOS installer app and package now require Apple Silicon (arm64). For Intel Macs,
+  use the [2.0.1 universal packages](https://github.com/rfoerthe/skytender/releases/tag/v2.0.1).
+  Linux packages still support x86-64 and ARM64.
+- macOS builds now use an [App Store Connect team key](packaging/README.md#macos-signing-and-notarization)
+  for notarization. Set `SKYTENDER_NOTARIZE=0` for local builds without notarization.
 
 ## [2.0.1] - 2026-12-25
 
@@ -651,7 +660,8 @@ a different Node through the UI.
   The packages set up the agent and start it. The server runs under its own system user `cbackup`.
 - Rollout guide for Linux servers, VMs and MacBooks, with a staggered initial backup for large laptops ([docs/ROLLOUT.md](docs/ROLLOUT.md)).
 
-[Unreleased]: https://github.com/rfoerthe/skytender/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/rfoerthe/skytender/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/rfoerthe/skytender/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/rfoerthe/skytender/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/rfoerthe/skytender/compare/v1.6.0...v2.0.0
 [1.6.0]: https://github.com/rfoerthe/skytender/compare/v1.5.1...v1.6.0

@@ -31,17 +31,15 @@ Schedules run locally, even when the management server is offline.
 
 </div>
 
-## What's new in 2.0.1
+## What's new in 2.0.2
 
-The web certificate can now cover a full LAN name such as `backup.lan.internal`
-even when the operating system reports only `backup`. Skytender checks local DNS
-search domains for a name that points to the server. You can also
-[set the name explicitly](docs/ROLLOUT.md#web-certificate-names) with `SKYTENDER_WEB_FQDN`.
+The macOS installer app and command-line package now require **Apple Silicon (arm64)**.
+On an Intel Mac, use the [2.0.1 universal packages](https://github.com/rfoerthe/skytender/releases/tag/v2.0.1).
+Linux packages still support both x86-64 and ARM64.
 
-**Upgrading from 2.0.0?** [Update the management server and any standby](docs/ROLLOUT.md#updates).
-Each server replaces its web certificate if a name is missing. The fleet CA and
-pairings stay the same. Agent-only nodes can keep running 2.0.0. If the server
-also runs an agent, choose a time when it is idle because the package restarts both services.
+If you already run 2.0.1, you can keep it installed. This release changes packaging
+only. If you build macOS packages yourself, see the
+[App Store Connect key setup](packaging/README.md#macos-signing-and-notarization).
 
 ## Installation
 
@@ -66,10 +64,10 @@ For ARM64, choose `arm64` on Debian or Ubuntu and `aarch64` on Arch.
 
 | System | Installation |
 |---|---|
-| Debian / Ubuntu | `sudo apt install ./skytender_2.0.1-1_amd64.deb` |
-| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.1-1-x86_64.pkg.tar.zst` |
-| macOS | Open `skytender-installer-2.0.1.dmg` and select **Agent**, **Server** or both. |
-| macOS over SSH | `sudo installer -pkg skytender-2.0.1.pkg -target /` installs the command and agent. |
+| Debian / Ubuntu | `sudo apt install ./skytender_2.0.2-1_amd64.deb` |
+| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.2-1-x86_64.pkg.tar.zst` |
+| macOS | Open `skytender-installer-2.0.2.dmg` and select **Agent**, **Server** or both. |
+| macOS over SSH | `sudo installer -pkg skytender-2.0.2.pkg -target /` installs the command and agent. |
 
 On macOS, grant **Full Disk Access** to `/usr/local/bin/skytender` so the agent can
 read protected folders. See [Skytender on macOS](docs/ROLLOUT.md#skytender-on-macos)
