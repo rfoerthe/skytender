@@ -327,11 +327,11 @@ The fleet bundle and emergency kit belong offline, in a password manager or on p
 
 ## Installation in Three Steps
 
-Packages are available for **Debian/Ubuntu** (amd64, arm64), **Arch/EndeavourOS** (x86_64, aarch64) and **macOS** (universal binary, signed and notarized). All of them can be built on a Mac – the Linux packages via Lima VMs or `cargo-zigbuild`.
+Packages are available for **Debian/Ubuntu** (amd64, arm64), **Arch/EndeavourOS** (x86_64, aarch64) and **macOS** (Apple Silicon, signed and notarized). All of them can be built on a Mac – the Linux packages via Lima VMs or `cargo-zigbuild`.
 
 ```bash
 # 1. Install the agent on every node – it then shows the pairing code
-sudo apt install ./skytender_2.0.1-1_amd64.deb
+sudo apt install ./skytender_2.0.2-1_amd64.deb
 
 # 2. Set up the server: creates the fleet and starts the service
 sudo skytender server setup --name home

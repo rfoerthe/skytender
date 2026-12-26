@@ -9,7 +9,7 @@
 Each machine sends encrypted backups directly to storage through rclone.<br>
 Schedules run locally, even when the management server is offline.
 
-[![macOS](https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-000000?logo=apple&logoColor=white)](#prerequisites)
+[![macOS](https://img.shields.io/badge/macOS-arm64-000000?logo=apple&logoColor=white)](#prerequisites)
 [![Linux](https://img.shields.io/badge/Linux-Debian%20%7C%20Ubuntu%20%7C%20Arch-FCC624?logo=linux&logoColor=black)](#prerequisites)
 [![restic](https://img.shields.io/badge/restic-%E2%89%A5%200.17-2F6DB5)](https://restic.net)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -31,17 +31,15 @@ Schedules run locally, even when the management server is offline.
 
 </div>
 
-## What's new in 2.0.1
+## What's new in 2.0.2
 
-The web certificate can now cover a full LAN name such as `backup.lan.internal`
-even when the operating system reports only `backup`. Skytender checks local DNS
-search domains for a name that points to the server. You can also
-[set the name explicitly](docs/ROLLOUT.md#web-certificate-names) with `SKYTENDER_WEB_FQDN`.
+The macOS installer app and command-line package now require **Apple Silicon (arm64)**.
+On an Intel Mac, use the [2.0.1 universal packages](https://github.com/rfoerthe/skytender/releases/tag/v2.0.1).
+Linux packages still support both x86-64 and ARM64.
 
-**Upgrading from 2.0.0?** [Update the management server and any standby](docs/ROLLOUT.md#updates).
-Each server replaces its web certificate if a name is missing. The fleet CA and
-pairings stay the same. Agent-only nodes can keep running 2.0.0. If the server
-also runs an agent, choose a time when it is idle because the package restarts both services.
+If you already run 2.0.1, you can keep it installed. This release changes packaging
+only. If you build macOS packages yourself, see the
+[App Store Connect key setup](packaging/README.md#macos-signing-and-notarization).
 
 ## Installation
 
@@ -51,7 +49,7 @@ on the same machine. Both roles and the web UI ship in one executable.
 
 ### Prerequisites
 
-- macOS on Apple Silicon or Intel, or Debian, Ubuntu, Arch Linux or EndeavourOS with systemd.
+- macOS on Apple Silicon (arm64), or Debian, Ubuntu, Arch Linux or EndeavourOS with systemd.
 - [restic 0.17 or newer and a current rclone](docs/ROLLOUT.md#installing-restic-and-rclone)
   on each node. The server also uses rclone to refresh OAuth tokens.
 - Allow mDNS discovery on the local subnet (UDP 5353). The server connects to agents
@@ -66,10 +64,10 @@ For ARM64, choose `arm64` on Debian or Ubuntu and `aarch64` on Arch.
 
 | System | Installation |
 |---|---|
-| Debian / Ubuntu | `sudo apt install ./skytender_2.0.1-1_amd64.deb` |
-| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.1-1-x86_64.pkg.tar.zst` |
-| macOS | Open `skytender-installer-2.0.1.dmg` and select **Agent**, **Server** or both. |
-| macOS over SSH | `sudo installer -pkg skytender-2.0.1.pkg -target /` installs the command and agent. |
+| Debian / Ubuntu | `sudo apt install ./skytender_2.0.2-1_amd64.deb` |
+| Arch / EndeavourOS | `sudo pacman -U ./skytender-2.0.2-1-x86_64.pkg.tar.zst` |
+| macOS | Open `skytender-installer-2.0.2.dmg` and select **Agent**, **Server** or both. |
+| macOS over SSH | `sudo installer -pkg skytender-2.0.2.pkg -target /` installs the command and agent. |
 
 On macOS, grant **Full Disk Access** to `/usr/local/bin/skytender` so the agent can
 read protected folders. See [Skytender on macOS](docs/ROLLOUT.md#skytender-on-macos)
@@ -365,7 +363,7 @@ target/release/skytender --version
 |---|---|
 | Debian / Ubuntu | `packaging/debian/build-local.sh` for amd64 and arm64, or pass one architecture |
 | Arch / EndeavourOS | `packaging/arch/build.sh` on Arch or `packaging/arch/build-lima.sh` on macOS |
-| macOS | `packaging/macos/build-pkg.sh` for the universal package and installer app |
+| macOS | `packaging/macos/build-pkg.sh` for the Apple Silicon package and installer app |
 
 Packages land in `dist/`. On a Mac, `./build-all.sh` builds all platforms.
 See [packaging instructions](packaging/README.md) for cross-compilation, signing and notarization.

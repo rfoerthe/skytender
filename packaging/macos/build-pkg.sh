@@ -1,51 +1,38 @@
 #!/usr/bin/env bash
-# macOS package: universal binary (arm64 + x86_64), signed and notarized.
+# macOS package: Apple Silicon (arm64), signed and notarized.
 #
-#   packaging/macos/build-pkg.sh                              # Developer ID + profile general-notary
-#   SKYTENDER_NOTARY_PROFILE=<profile> packaging/macos/build-pkg.sh    # different notary profile
-#   SKYTENDER_NOTARY_PROFILE= packaging/macos/build-pkg.sh             # sign only, don't notarize
-#   SKYTENDER_SIGN_APP="Developer ID Application: Name (TEAMID)" \    # if there are several identities
-#   SKYTENDER_SIGN_PKG="Developer ID Installer: Name (TEAMID)" \      # if there are several installer identities
-#   packaging/macos/build-pkg.sh
+#   packaging/macos/build-pkg.sh                         # Developer ID + App Store Connect team key
+#   SKYTENDER_NOTARIZE=0 packaging/macos/build-pkg.sh    # sign only (ad hoc without Developer ID)
 #
-# Without a Developer ID identity (another Mac), sign ad hoc:
-#   SKYTENDER_NOTARY_PROFILE= packaging/macos/build-pkg.sh
-#
-# Create the notary profile once (app-specific password from appleid.apple.com):
-#   xcrun notarytool store-credentials general-notary --apple-id <id> --team-id <TEAMID>
+# See packaging/README.md for key setup and selecting signing identities.
 #
 # Output: dist/skytender-<version>.pkg and, with build-app.sh, the installer app
 # dist/skytender-installer-<version>.dmg
 set -euo pipefail
-# Default profile; setting it empty (SKYTENDER_NOTARY_PROFILE=) turns notarization off.
-SKYTENDER_NOTARY_PROFILE=${SKYTENDER_NOTARY_PROFILE-general-notary}
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 cd "$root"
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --locked -p skytender --target "$t"
-done
+source packaging/macos/notary.sh
+notary_init
+cargo build --release --locked -p skytender --target aarch64-apple-darwin
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # Payload of the core component (command, docs, uninstall.sh, server plist template) and of the
 # "Agent" choice (its launchd job); the "Server" choice has no files, only its script.
 pkgroot="$work/root"
 agentroot="$work/agent-root"
 install -d "$pkgroot/usr/local/bin" "$pkgroot/usr/local/share/skytender" "$agentroot/Library/LaunchDaemons"
-lipo -create -output "$pkgroot/usr/local/bin/skytender" \
-    target/aarch64-apple-darwin/release/skytender target/x86_64-apple-darwin/release/skytender
-chmod 755 "$pkgroot/usr/local/bin/skytender"
-lipo -info "$pkgroot/usr/local/bin/skytender"
+install -m755 target/aarch64-apple-darwin/release/skytender "$pkgroot/usr/local/bin/"
 
 # Without SKYTENDER_SIGN_APP: use the only "Developer ID Application" identity available.
-# Notarization requires a Developer ID signature – abort if there's a profile but no identity.
+# Notarization requires a Developer ID signature.
 if [ -z "${SKYTENDER_SIGN_APP:-}" ]; then
     ids=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | sort -u)
     if [ "$(printf '%s' "$ids" | grep -c .)" = 1 ]; then
         SKYTENDER_SIGN_APP=$ids
         echo "Signing with: $SKYTENDER_SIGN_APP"
-    elif [ -n "${SKYTENDER_NOTARY_PROFILE:-}" ]; then
-        echo "ERROR: notarization (profile $SKYTENDER_NOTARY_PROFILE) needs a Developer ID signature." >&2
-        echo "Set SKYTENDER_SIGN_APP or build ad hoc with SKYTENDER_NOTARY_PROFILE=;" >&2
+    elif [ "$SKYTENDER_NOTARIZE" = 1 ]; then
+        echo "ERROR: notarization needs a Developer ID signature." >&2
+        echo "Set SKYTENDER_SIGN_APP or build ad hoc with SKYTENDER_NOTARIZE=0." >&2
         echo "identities found:" >&2
         printf '  %s\n' ${ids:+"$ids"} "(no unique one)" >&2
         exit 1
@@ -58,18 +45,9 @@ if [ -n "${SKYTENDER_SIGN_APP:-}" ]; then
     codesign --force --options runtime --timestamp --identifier de.skytender.skytender \
         --sign "$SKYTENDER_SIGN_APP" "$pkgroot/usr/local/bin/skytender"
     codesign --verify --strict --verbose=2 "$pkgroot/usr/local/bin/skytender"
-    if [ -n "${SKYTENDER_NOTARY_PROFILE:-}" ]; then
+    if [ "$SKYTENDER_NOTARIZE" = 1 ]; then
         ditto -c -k --keepParent "$pkgroot/usr/local/bin/skytender" "$work/skytender.zip"
-        xcrun notarytool submit "$work/skytender.zip" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" \
-            --wait --output-format json > "$work/notary.json"
-        status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' "$work/notary.json")
-        subid=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$work/notary.json")
-        echo "Notarization: ${status:-unknown} (ID $subid)"
-        if [ "$status" != "Accepted" ]; then
-            [ -n "$subid" ] && xcrun notarytool log "$subid" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" >&2
-            echo "ERROR: Apple did not notarize the binary." >&2
-            exit 1
-        fi
+        notarize "$work/skytender.zip" "$work/notary.json"
         # A bare binary can't be stapled; Gatekeeper checks the ticket online.
     fi
 else
@@ -107,20 +85,11 @@ fi
 # a product archive; only that outer package is signed, then notarized and stapled.
 # product DIR(with distribution.xml, resources/, components/) OUT
 product() {
-    local dir=$1 out=$2 status subid
+    local dir=$1 out=$2
     productbuild --distribution "$dir/distribution.xml" --resources "$dir/resources" \
         --package-path "$dir/components" "${sign[@]}" "$out"
-    if [ -n "${SKYTENDER_SIGN_PKG:-}" ] && [ -n "${SKYTENDER_NOTARY_PROFILE:-}" ]; then
-        xcrun notarytool submit "$out" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" \
-            --wait --output-format json > "$dir/notary-pkg.json"
-        status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' "$dir/notary-pkg.json")
-        subid=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$dir/notary-pkg.json")
-        echo "Package notarization ($(basename "$out")): ${status:-unknown} (ID $subid)"
-        if [ "$status" != "Accepted" ]; then
-            [ -n "$subid" ] && xcrun notarytool log "$subid" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" >&2
-            echo "ERROR: Apple did not notarize $(basename "$out")." >&2
-            exit 1
-        fi
+    if [ -n "${SKYTENDER_SIGN_PKG:-}" ] && [ "$SKYTENDER_NOTARIZE" = 1 ]; then
+        notarize "$out" "$dir/notary-pkg.json"
         xcrun stapler staple "$out"
         spctl -a -vv -t install "$out"
     elif [ -z "${SKYTENDER_SIGN_PKG:-}" ]; then
@@ -150,6 +119,5 @@ sed -e "s/@VERSION@/$version/" "$res/distribution.xml" > "$inst/distribution.xml
 product "$inst" "$out"
 
 # Installer app (install, update, remove) as a disk image; it carries $out
-SKYTENDER_SIGN_APP="${SKYTENDER_SIGN_APP:-}" SKYTENDER_NOTARY_PROFILE="${SKYTENDER_NOTARY_PROFILE:-}" \
-    packaging/macos/build-app.sh
+SKYTENDER_SIGN_APP="${SKYTENDER_SIGN_APP:-}" packaging/macos/build-app.sh
 echo "$out"

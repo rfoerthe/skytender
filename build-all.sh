@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build all packages on the Mac: macOS (.pkg and the installer app as .dmg), Arch (x86_64 +
+# Build all packages on the Mac: macOS (arm64 .pkg and .dmg), Arch (x86_64 +
 # aarch64, Lima VM archlinux) and Debian (amd64 + arm64, directly on the Mac with
 # build-local.sh). Each lands in dist/ with a .sha256. cargo clean wipes target/ first so everything is built from scratch.
 #
 # Usage: ./build-all.sh [-f] [macos] [arch] [debian]   (none given: all)
 #   -f   rebuild existing packages of the same version (skipped otherwise)
 # A failure only aborts that part; the others keep going.
-# The individual scripts' environment variables still apply, e.g. SKYTENDER_NOTARY_PROFILE=
+# The individual scripts' environment variables still apply, e.g. SKYTENDER_NOTARIZE=0
 # (no notarization), SKYTENDER_DEB_REVISION, SKYTENDER_LIMA_INSTANCE.
 set -uo pipefail
 cd "$(dirname "$0")"

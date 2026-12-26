@@ -10,7 +10,7 @@ Order per the plan: **Linux server → VM host and VMs → MacBooks**, with the 
 |---|---|---|
 | Debian/Ubuntu | `packaging/debian/build-local.sh` (amd64 and arm64, also builds the static binary; Linux with musl-gcc or macOS with zig + cargo-zigbuild), or both architectures in the Lima VM `debian`: `packaging/debian/build-lima.sh` | `dist/skytender_<ver>-1_<arch>.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` on Arch, on the Mac `packaging/arch/build-lima.sh` (Lima VM, x86_64 + aarch64) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
-| macOS | `SKYTENDER_SIGN_APP="Developer ID Application: …" SKYTENDER_NOTARY_PROFILE=… packaging/macos/build-pkg.sh` | `dist/skytender-<ver>.pkg` (universal) |
+| macOS | `packaging/macos/build-pkg.sh` after [signing and notarization setup](../packaging/README.md#macos-signing-and-notarization) | `dist/skytender-<ver>.pkg` (Apple Silicon, arm64) |
 
 **restic ≥ 0.17 and rclone with Internxt support on every node**, see [Installing restic and rclone](#installing-restic-and-rclone) below.
 

@@ -14,7 +14,7 @@
 # Workflow:  ./build-all.sh  →  ./github-release.sh
 #
 # Requirements: GitHub CLI (gh), logged in with write access to the repo.
-# A macOS package must be signed and notarized (build-pkg.sh with a profile).
+# A macOS package must be signed and notarized (build-pkg.sh with an App Store Connect team key).
 #
 # If the tag doesn't exist yet, HEAD gets tagged: the working tree must be
 # clean, HEAD must already be pushed, and Cargo.toml and CHANGELOG.md must
@@ -74,8 +74,8 @@ P_FILE=(); P_VER=(); P_REV=(); P_PLAT=(); P_ARCH=(); P_DESC=()
 SKIPPED=()
 describe() {
     case "$1/$2" in
-        macos/app)       echo "macOS installer app (install, update, remove; Universal)" ;;
-        macos/universal) echo "macOS package for Terminal (Universal)" ;;
+        macos/app)       echo "macOS installer app for Apple Silicon (arm64)" ;;
+        macos/arm64)     echo "macOS package for Terminal on Apple Silicon (arm64)" ;;
         arch/x86_64)     echo "Arch Linux/EndeavourOS (x86_64)" ;;
         arch/aarch64)    echo "Arch Linux ARM (aarch64)" ;;
         debian/amd64)    echo "Debian/Ubuntu (x86_64, static binary)" ;;
@@ -92,7 +92,7 @@ for f in $DIST/${NAME}[-_]*(N.om); do
     elif [[ "$n" =~ "^$NAME-uninstall-(.+)\.pkg$" ]]; then
         continue   # separate uninstaller, only up to 1.3.0
     elif [[ "$n" =~ "^$NAME-(.+)\.pkg$" ]]; then
-        ver="$match[1]" plat=macos arch=universal
+        ver="$match[1]" plat=macos arch=arm64
     elif [[ "$n" =~ "^$NAME-(.+)-([0-9][0-9.]*)-(x86_64|aarch64)\.pkg\.tar\.zst$" ]]; then
         ver="$match[1]" rev="$match[2]" plat=arch arch="$match[3]"
     elif [[ "$n" =~ "^${NAME}_(.+)-([0-9][0-9.]*)_(amd64|arm64)\.deb$" ]]; then
@@ -206,7 +206,7 @@ check_sha() {   # $1 package
 check_app() {   # $1 disk image with the installer app
     local f="$1" n="${1:t}" mnt="$WORK/mnt" app spctl err=""
     xcrun stapler validate "$f" >/dev/null 2>&1 \
-        || die "$n has no stapled notarization ticket. Build it with build-pkg.sh and a notary profile."
+        || die "$n has no stapled notarization ticket. Run packaging/macos/build-pkg.sh with an App Store Connect team key."
     spctl="$(spctl -a -vv -t open --context context:primary-signature "$f" 2>&1 || true)"
     [[ "$spctl" == *"source=Notarized Developer ID"* ]] || die "Gatekeeper rejects $n: $spctl"
     mkdir -p "$mnt"
@@ -215,6 +215,9 @@ check_app() {   # $1 disk image with the installer app
     # Collect the first problem, so the image is always detached before the script ends
     if ! codesign --verify --strict --deep "$app" 2>/dev/null; then
         err="The app in $n doesn't have a valid signature."
+    elif [[ "$(lipo -archs "$app/Contents/MacOS/SkytenderInstaller")" != arm64 ||
+            "$(lipo -archs "$app/Contents/Helpers/SetupHelper")" != arm64 ]]; then
+        err="The installer app and SetupHelper in $n must be arm64 only."
     elif [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" != "$VERSION" ]]; then
         err="The app in $n doesn't have version $VERSION."
     elif ! cmp -s "$app/Contents/Resources/skytender.pkg" "$DIST/$NAME-$VERSION.pkg"; then
@@ -228,7 +231,7 @@ check_macos() {   # $1 package
     sig="$(pkgutil --check-signature "$f" 2>&1 || true)"
     [[ "$sig" == *"Developer ID Installer"* ]] || die "$n isn't signed with a Developer ID Installer certificate."
     xcrun stapler validate "$f" >/dev/null 2>&1 \
-        || die "$n has no stapled notarization ticket. Build it with build-pkg.sh and a notary profile."
+        || die "$n has no stapled notarization ticket. Run packaging/macos/build-pkg.sh with an App Store Connect team key."
     spctl="$(spctl -a -vv -t install "$f" 2>&1 || true)"
     [[ "$spctl" == *"source=Notarized Developer ID"* ]] || die "Gatekeeper rejects $n: $spctl"
     MAC_SIGNER="$(sed -n 's/^origin=//p' <<< "$spctl")"
@@ -244,8 +247,7 @@ check_macos() {   # $1 package
     sig="$(codesign -dvv "$bin" 2>&1 || true)"
     [[ "$sig" == *$'\n'"Authority=Developer ID Application"* ]] \
         || die "The binary in $n isn't signed with a Developer ID Application certificate."
-    [[ " $(lipo -archs "$bin") " == *" arm64 "* && " $(lipo -archs "$bin") " == *" x86_64 "* ]] \
-        || die "The binary in $n isn't a universal binary (arm64 + x86_64)."
+    [[ "$(lipo -archs "$bin")" == arm64 ]] || die "The binary in $n must be arm64 only."
     [[ "$("$bin" --version 2>/dev/null)" == "$NAME $VERSION" ]] \
         || die "The binary in $n doesn't report \"$NAME $VERSION\"."
 }
@@ -272,8 +274,9 @@ for i in $SEL; do
     check_sha "$P_FILE[$i]"
     case "$P_PLAT[$i]" in
         macos)
-            if [[ "$P_ARCH[$i]" == app ]]; then check_app "$P_FILE[$i]"
-            else check_macos "$P_FILE[$i]"; fi ;;
+            # The disk image carries the same package, even when only the DMG is selected.
+            if [[ -z "$MAC_SIGNER" ]]; then check_macos "$DIST/$NAME-$VERSION.pkg"; fi
+            if [[ "$P_ARCH[$i]" == app ]]; then check_app "$P_FILE[$i]"; fi ;;
         arch)   check_arch   "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
         debian) check_debian "$P_FILE[$i]" "$P_REV[$i]" "$P_ARCH[$i]" ;;
     esac

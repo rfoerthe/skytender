@@ -10,6 +10,8 @@
 /tests/manual/sleepwake-run/
 
 # macOS
+*.p8
+notary.env
 .DS_Store
 
 # IDE (RustRover/IntelliJ)
