@@ -22,7 +22,7 @@ Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packag
 | Debian, in Lima | `packaging/debian/build-lima.sh [amd64] [arm64]` – in the Lima instance `debian` (Debian 13, aarch64) | `dist/skytender_<ver>-1_{amd64,arm64}.deb` |
 | Arch/EndeavourOS | `packaging/arch/build.sh` on an Arch machine (makepkg, builds from the source tree, runs the tests) | `dist/skytender-<ver>-1-<arch>.pkg.tar.zst` |
 | Arch, on the Mac | `packaging/arch/build-lima.sh [x86_64] [aarch64]` – in the Lima instance `archlinux` (Arch Linux ARM) | `dist/skytender-<ver>-1-{x86_64,aarch64}.pkg.tar.zst` |
-| macOS | `packaging/macos/build-pkg.sh` (universal arm64 + x86_64) | `dist/skytender-<ver>.pkg` and the installer app `dist/skytender-installer-<ver>.dmg` |
+| macOS | `packaging/macos/build-pkg.sh` (Apple Silicon, arm64 only) | `dist/skytender-<ver>.pkg` and the installer app `dist/skytender-installer-<ver>.dmg` |
 
 All scripts except `packaging/arch/build.sh` write a `.sha256` next to the package.
 

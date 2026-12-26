@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS package: universal binary (arm64 + x86_64), signed and notarized.
+# macOS package: Apple Silicon (arm64), signed and notarized.
 #
 #   packaging/macos/build-pkg.sh                         # Developer ID + App Store Connect team key
 #   SKYTENDER_NOTARIZE=0 packaging/macos/build-pkg.sh    # sign only (ad hoc without Developer ID)
@@ -14,19 +14,14 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 cd "$root"
 source packaging/macos/notary.sh
 notary_init
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --release --locked -p skytender --target "$t"
-done
+cargo build --release --locked -p skytender --target aarch64-apple-darwin
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # Payload of the core component (command, docs, uninstall.sh, server plist template) and of the
 # "Agent" choice (its launchd job); the "Server" choice has no files, only its script.
 pkgroot="$work/root"
 agentroot="$work/agent-root"
 install -d "$pkgroot/usr/local/bin" "$pkgroot/usr/local/share/skytender" "$agentroot/Library/LaunchDaemons"
-lipo -create -output "$pkgroot/usr/local/bin/skytender" \
-    target/aarch64-apple-darwin/release/skytender target/x86_64-apple-darwin/release/skytender
-chmod 755 "$pkgroot/usr/local/bin/skytender"
-lipo -info "$pkgroot/usr/local/bin/skytender"
+install -m755 target/aarch64-apple-darwin/release/skytender "$pkgroot/usr/local/bin/"
 
 # Without SKYTENDER_SIGN_APP: use the only "Developer ID Application" identity available.
 # Notarization requires a Developer ID signature.

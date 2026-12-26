@@ -9,7 +9,7 @@
 Each machine sends encrypted backups directly to storage through rclone.<br>
 Schedules run locally, even when the management server is offline.
 
-[![macOS](https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-000000?logo=apple&logoColor=white)](#prerequisites)
+[![macOS](https://img.shields.io/badge/macOS-arm64-000000?logo=apple&logoColor=white)](#prerequisites)
 [![Linux](https://img.shields.io/badge/Linux-Debian%20%7C%20Ubuntu%20%7C%20Arch-FCC624?logo=linux&logoColor=black)](#prerequisites)
 [![restic](https://img.shields.io/badge/restic-%E2%89%A5%200.17-2F6DB5)](https://restic.net)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -51,7 +51,7 @@ on the same machine. Both roles and the web UI ship in one executable.
 
 ### Prerequisites
 
-- macOS on Apple Silicon or Intel, or Debian, Ubuntu, Arch Linux or EndeavourOS with systemd.
+- macOS on Apple Silicon (arm64), or Debian, Ubuntu, Arch Linux or EndeavourOS with systemd.
 - [restic 0.17 or newer and a current rclone](docs/ROLLOUT.md#installing-restic-and-rclone)
   on each node. The server also uses rclone to refresh OAuth tokens.
 - Allow mDNS discovery on the local subnet (UDP 5353). The server connects to agents
@@ -365,7 +365,7 @@ target/release/skytender --version
 |---|---|
 | Debian / Ubuntu | `packaging/debian/build-local.sh` for amd64 and arm64, or pass one architecture |
 | Arch / EndeavourOS | `packaging/arch/build.sh` on Arch or `packaging/arch/build-lima.sh` on macOS |
-| macOS | `packaging/macos/build-pkg.sh` for the universal package and installer app |
+| macOS | `packaging/macos/build-pkg.sh` for the Apple Silicon package and installer app |
 
 Packages land in `dist/`. On a Mac, `./build-all.sh` builds all platforms.
 See [packaging instructions](packaging/README.md) for cross-compilation, signing and notarization.

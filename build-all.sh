@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build all packages on the Mac: macOS (.pkg and the installer app as .dmg), Arch (x86_64 +
+# Build all packages on the Mac: macOS (arm64 .pkg and .dmg), Arch (x86_64 +
 # aarch64, Lima VM archlinux) and Debian (amd64 + arm64, directly on the Mac with
 # build-local.sh). Each lands in dist/ with a .sha256. cargo clean wipes target/ first so everything is built from scratch.
 #

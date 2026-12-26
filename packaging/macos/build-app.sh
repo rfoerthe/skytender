@@ -31,6 +31,17 @@ if [ -n "$dmg" ] && [ -n "${SKYTENDER_SIGN_APP:-}" ]; then
     notary_init
 fi
 
+# A standalone app build can pick up an older package of the same version.
+(
+    expanded=$(mktemp -d)
+    trap 'rm -rf "$expanded"' EXIT
+    pkgutil --expand-full "$pkg" "$expanded/pkg"
+    if [ "$(lipo -archs "$expanded/pkg/skytender-core.pkg/Payload/usr/local/bin/skytender")" != arm64 ]; then
+        echo "ERROR: $pkg must contain only arm64. Rebuild it with packaging/macos/build-pkg.sh." >&2
+        exit 1
+    fi
+)
+
 # Build from a copy of the sources: the helper gets the checksums of the two files it runs as root
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 mkdir -p "$work/src"
@@ -41,7 +52,7 @@ let uninstallSHA256 = "$(sha packaging/macos/uninstall.sh)"
 SWIFT
 cmp -s "$work/Payload.swift" "$work/src/Sources/SetupHelper/Payload.swift" \
     || cp "$work/Payload.swift" "$work/src/Sources/SetupHelper/Payload.swift"
-build=(swift build -c release --arch arm64 --arch x86_64 --package-path "$work/src" --scratch-path "$work/build")
+build=(swift build -c release --arch arm64 --package-path "$work/src" --scratch-path "$work/build")
 "${build[@]}"
 bin=$("${build[@]}" --show-bin-path)
 
