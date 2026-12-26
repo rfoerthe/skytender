@@ -6,7 +6,7 @@
 # Usage: ./build-all.sh [-f] [macos] [arch] [debian]   (none given: all)
 #   -f   rebuild existing packages of the same version (skipped otherwise)
 # A failure only aborts that part; the others keep going.
-# The individual scripts' environment variables still apply, e.g. SKYTENDER_NOTARY_PROFILE=
+# The individual scripts' environment variables still apply, e.g. SKYTENDER_NOTARIZE=0
 # (no notarization), SKYTENDER_DEB_REVISION, SKYTENDER_LIMA_INSTANCE.
 set -uo pipefail
 cd "$(dirname "$0")"

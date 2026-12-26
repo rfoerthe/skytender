@@ -5,13 +5,12 @@
 #
 #   packaging/macos/build-app.sh [--no-dmg]
 #
-# Needs dist/skytender-<version>.pkg and Xcode. SKYTENDER_SIGN_APP and SKYTENDER_NOTARY_PROFILE
+# Needs dist/skytender-<version>.pkg and Xcode. Signing and notarization
 # work as in build-pkg.sh. --no-dmg stops after the app in target/macos-installer/ (for working on it):
 #   SKYTENDER_SETUP_SIMULATE=1 "target/macos-installer/Skytender Installer.app/Contents/MacOS/SkytenderInstaller"
 #
 # Output: dist/skytender-installer-<version>.dmg
 set -euo pipefail
-SKYTENDER_NOTARY_PROFILE=${SKYTENDER_NOTARY_PROFILE-general-notary}
 cd "$(dirname "$0")/../.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 pkg="dist/skytender-$version.pkg"
@@ -25,6 +24,11 @@ dmg=1
 if [ -z "${SKYTENDER_SIGN_APP:-}" ]; then
     ids=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | sort -u)
     [ "$(printf '%s' "$ids" | grep -c .)" = 1 ] && SKYTENDER_SIGN_APP=$ids
+fi
+
+if [ -n "$dmg" ] && [ -n "${SKYTENDER_SIGN_APP:-}" ]; then
+    source packaging/macos/notary.sh
+    notary_init
 fi
 
 # Build from a copy of the sources: the helper gets the checksums of the two files it runs as root
@@ -70,18 +74,9 @@ hdiutil create -quiet -volname "Skytender Installer $version" -srcfolder "$work/
 rm -rf "$work/dmg"
 if [ -n "${SKYTENDER_SIGN_APP:-}" ]; then
     codesign --force --timestamp --sign "$SKYTENDER_SIGN_APP" "$out"
-    if [ -n "$SKYTENDER_NOTARY_PROFILE" ]; then
+    if [ "$SKYTENDER_NOTARIZE" = 1 ]; then
         # Covers the app inside as well; the ticket is stapled to the image
-        xcrun notarytool submit "$out" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" \
-            --wait --output-format json > "$work/notary.json"
-        status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' "$work/notary.json")
-        subid=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$work/notary.json")
-        echo "Notarization ($(basename "$out")): ${status:-unknown} (ID $subid)"
-        if [ "$status" != "Accepted" ]; then
-            [ -n "$subid" ] && xcrun notarytool log "$subid" --keychain-profile "$SKYTENDER_NOTARY_PROFILE" >&2
-            echo "ERROR: Apple did not notarize $(basename "$out")." >&2
-            exit 1
-        fi
+        notarize "$out" "$work/notary.json"
         xcrun stapler staple "$out"
         spctl -a -vv -t open --context context:primary-signature "$out"
     fi

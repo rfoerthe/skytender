@@ -11,7 +11,7 @@ Everything at once on the Mac (macOS `.pkg`, Arch via Lima, Debian directly with
 ./build-all.sh              # or only some parts: ./build-all.sh macos debian
 ```
 
-`cargo clean` wipes the `target/` directory first so everything is built from scratch. Existing packages of the same version are skipped; `-f` rebuilds them. If one part fails, the others keep going; at the end the script prints a summary and verifies every `.sha256` in `dist/`. The individual scripts' environment variables still apply (e.g. `SKYTENDER_NOTARY_PROFILE=` to skip notarization).
+`cargo clean` wipes the `target/` directory first so everything is built from scratch. Existing packages of the same version are skipped; `-f` rebuilds them. If one part fails, the others keep going; at the end the script prints a summary and verifies every `.sha256` in `dist/`. The individual scripts' environment variables still apply (e.g. `SKYTENDER_NOTARIZE=0` to skip notarization).
 
 Layout: `packaging/debian/` (static binary, `.deb`, maintainer scripts), `packaging/arch/` (PKGBUILD), `packaging/macos/` (`.pkg` with the choices Agent and Server, launchd) and `packaging/systemd/` (units, sysusers, tmpfiles; shared by `.deb` and Arch).
 
@@ -71,19 +71,46 @@ packaging/arch/build-lima.sh            # x86_64 and aarch64
 
 ### macOS signing and notarization
 
+Use an App Store Connect **team API key** for notarization. The Developer ID certificates
+for signing stay in the keychain. Keep the private key and the build settings outside the
+repository so all worktrees share them.
+
+1. Save the downloaded `AuthKey_<KEY_ID>.p8` in `~/.private_keys/`.
+2. Copy the [example](macos/notary.env.example) once and edit the copy. Replace the key ID
+   and issuer ID from App Store Connect. The key path uses the key ID in the filename.
+   The issuer ID is a UUID, separate from the signing team ID.
+
 ```bash
-xcrun notarytool store-credentials general-notary --apple-id <apple-id> --team-id <TEAMID>   # once
+mkdir -p "$HOME/.config/skytender"
+cp -n packaging/macos/notary.env.example "$HOME/.config/skytender/notary.env"
+chmod 600 "$HOME/.config/skytender/notary.env"
+${EDITOR:-vi} "$HOME/.config/skytender/notary.env"
+```
+
+Check access without uploading a build, then build the packages.
+
+```bash
+(
+    source "$HOME/.config/skytender/notary.env"
+    chmod 600 "$SKYTENDER_NOTARY_KEY"
+    xcrun notarytool history --key "$SKYTENDER_NOTARY_KEY" \
+        --key-id "$SKYTENDER_NOTARY_KEY_ID" --issuer "$SKYTENDER_NOTARY_ISSUER"
+)
 packaging/macos/build-pkg.sh
 ```
 
-By default the script notarizes with the profile `general-notary`. `SKYTENDER_NOTARY_PROFILE=<profile>`
-picks a different profile; `SKYTENDER_NOTARY_PROFILE=` (empty) turns notarization off – that
-also lets you build ad hoc without a Developer ID.
+The build scripts load `~/.config/skytender/notary.env` as Bash automatically. Only use
+a file you control. If any of `SKYTENDER_NOTARY_KEY` (path to the .p8 file),
+`SKYTENDER_NOTARY_KEY_ID` or `SKYTENDER_NOTARY_ISSUER` is set in the environment,
+provide all three there. This skips the local file, e.g. in CI.
+
+Notarization is on by default. Use `SKYTENDER_NOTARIZE=0 packaging/macos/build-pkg.sh`
+to skip it and build locally, including ad hoc builds without a Developer ID.
 
 If there's exactly one "Developer ID Application" identity in the keychain, the script uses
 it automatically; otherwise set `SKYTENDER_SIGN_APP="Developer ID Application: <Name> (<TEAMID>)"`.
-It aborts if there's a profile but no identity, and also if Apple rejects the notarization
-(printing Apple's log).
+With notarization enabled, the package build stops if the application identity is missing
+or Apple rejects the submission. For rejected submissions it prints Apple's log.
 
 - The binary is signed with the **hardened runtime** and a timestamp, and notarized. With this stable signature macOS keeps Full Disk Access across updates.
 - **Package downloaded (e.g. from a GitHub release):** on double-click Gatekeeper checks the signature of the `.pkg`, not of the binary. If there's a "Developer ID Installer" identity in the keychain, the script signs the package with it, notarizes it and staples the ticket (`stapler`). With several identities, set `SKYTENDER_SIGN_PKG="Developer ID Installer: …"`.

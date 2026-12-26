@@ -14,7 +14,7 @@
 # Workflow:  ./build-all.sh  →  ./github-release.sh
 #
 # Requirements: GitHub CLI (gh), logged in with write access to the repo.
-# A macOS package must be signed and notarized (build-pkg.sh with a profile).
+# A macOS package must be signed and notarized (build-pkg.sh with an App Store Connect team key).
 #
 # If the tag doesn't exist yet, HEAD gets tagged: the working tree must be
 # clean, HEAD must already be pushed, and Cargo.toml and CHANGELOG.md must
@@ -206,7 +206,7 @@ check_sha() {   # $1 package
 check_app() {   # $1 disk image with the installer app
     local f="$1" n="${1:t}" mnt="$WORK/mnt" app spctl err=""
     xcrun stapler validate "$f" >/dev/null 2>&1 \
-        || die "$n has no stapled notarization ticket. Build it with build-pkg.sh and a notary profile."
+        || die "$n has no stapled notarization ticket. Run packaging/macos/build-pkg.sh with an App Store Connect team key."
     spctl="$(spctl -a -vv -t open --context context:primary-signature "$f" 2>&1 || true)"
     [[ "$spctl" == *"source=Notarized Developer ID"* ]] || die "Gatekeeper rejects $n: $spctl"
     mkdir -p "$mnt"
@@ -228,7 +228,7 @@ check_macos() {   # $1 package
     sig="$(pkgutil --check-signature "$f" 2>&1 || true)"
     [[ "$sig" == *"Developer ID Installer"* ]] || die "$n isn't signed with a Developer ID Installer certificate."
     xcrun stapler validate "$f" >/dev/null 2>&1 \
-        || die "$n has no stapled notarization ticket. Build it with build-pkg.sh and a notary profile."
+        || die "$n has no stapled notarization ticket. Run packaging/macos/build-pkg.sh with an App Store Connect team key."
     spctl="$(spctl -a -vv -t install "$f" 2>&1 || true)"
     [[ "$spctl" == *"source=Notarized Developer ID"* ]] || die "Gatekeeper rejects $n: $spctl"
     MAC_SIGNER="$(sed -n 's/^origin=//p' <<< "$spctl")"

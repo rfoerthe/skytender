@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- macOS builds now use an [App Store Connect team key](packaging/README.md#macos-signing-and-notarization) for notarization. Set `SKYTENDER_NOTARIZE=0` for local builds without notarization.
+
 ## [2.0.1] - 2026-12-25
 
 ### Summary
